@@ -3,6 +3,7 @@
 //! name → backend lookup.
 
 pub mod go;
+pub mod node;
 pub mod toml_backend;
 
 use std::path::{Path, PathBuf};
@@ -48,6 +49,7 @@ pub fn lookup(name: &str) -> Result<Box<dyn Backend>, EngineError> {
 fn native_backend(name: &str) -> Option<Box<dyn Backend>> {
     match name {
         "go" => Some(Box::new(go::Go)),
+        "node" => Some(Box::new(node::Node)),
         _ => None,
     }
 }

@@ -1,0 +1,11 @@
+[
+  { "version": "v24.16.0", "lts": false, "files": ["linux-x64", "osx-arm64-tar"] },
+  { "version": "v24.5.1", "lts": false, "files": ["linux-x64"] },
+  { "version": "v24.5.0", "lts": false, "files": ["linux-x64"] },
+  { "version": "v23.4.0", "lts": false, "files": ["linux-x64"] },
+  { "version": "v22.11.0", "lts": "Jod", "files": ["linux-x64", "osx-arm64-tar"] },
+  { "version": "v22.9.0", "lts": "Jod", "files": ["linux-x64"] },
+  { "version": "v20.18.0", "lts": "Iron", "files": ["linux-x64"] },
+  { "version": "v20.17.0", "lts": "Iron", "files": ["linux-x64"] },
+  { "version": "v18.20.4", "lts": "Hydrogen", "files": ["linux-x64"] }
+]
