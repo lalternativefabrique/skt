@@ -5,6 +5,7 @@
 pub mod go;
 pub mod goinstall;
 pub mod node;
+pub mod pnpm;
 pub mod python;
 pub mod rust;
 pub mod toml_backend;
@@ -86,9 +87,12 @@ fn native_backend(name: &str) -> Option<Box<dyn Backend>> {
     match name {
         "go" => Some(Box::new(go::Go)),
         "node" => Some(Box::new(node::Node)),
+        "pnpm" => Some(Box::new(pnpm::Pnpm)),
         "python" => Some(Box::new(python::Python)),
         "rust" => Some(Box::new(rust::Rust)),
-        "govulncheck" | "oasdiff" | "swag" => Some(Box::new(goinstall::GoInstall::for_tool(name)?)),
+        "govulncheck" | "oasdiff" | "swag" | "gotestsum" | "migrate" => {
+            Some(Box::new(goinstall::GoInstall::for_tool(name)?))
+        }
         _ => None,
     }
 }

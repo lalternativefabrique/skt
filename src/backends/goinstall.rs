@@ -39,11 +39,25 @@ use crate::engine::{EngineError, Target};
 const GO_VERSION: &str = "1.25.5";
 
 /// name → go module path. The produced binary is named after the module's
-/// last path segment (govulncheck, oasdiff, swag).
+/// last path segment (govulncheck, oasdiff, swag, gotestsum, migrate).
+///
+/// `migrate`'s module carries a `/v4` major-version path element, but the
+/// LAST segment is `cmd/migrate`'s `migrate`, so `binary_name()` (last
+/// segment) yields `migrate` correctly — the `/v4` sits mid-path, never
+/// last. `go install .../v4/cmd/migrate@vX` is built WITHOUT DB driver build
+/// tags here (faithful to the repo pin, which carries none); the resulting
+/// binary still supports file:// sources and any driver compiled in by
+/// default. If a future pin needs `-tags 'postgres,...'`, that is a
+/// deliberate change to the pin + this table, not a silent default.
 const MODULES: &[(&str, &str)] = &[
     ("govulncheck", "golang.org/x/vuln/cmd/govulncheck"),
     ("oasdiff", "github.com/oasdiff/oasdiff"),
     ("swag", "github.com/swaggo/swag/cmd/swag"),
+    ("gotestsum", "gotest.tools/gotestsum"),
+    (
+        "migrate",
+        "github.com/golang-migrate/migrate/v4/cmd/migrate",
+    ),
 ];
 
 /// A go-install backend bound to one tool name + its module path.
@@ -239,6 +253,14 @@ mod tests {
             GoInstall::for_tool("swag").unwrap().module,
             "github.com/swaggo/swag/cmd/swag"
         );
+        assert_eq!(
+            GoInstall::for_tool("gotestsum").unwrap().module,
+            "gotest.tools/gotestsum"
+        );
+        assert_eq!(
+            GoInstall::for_tool("migrate").unwrap().module,
+            "github.com/golang-migrate/migrate/v4/cmd/migrate"
+        );
     }
 
     #[test]
@@ -257,6 +279,16 @@ mod tests {
             "oasdiff"
         );
         assert_eq!(GoInstall::for_tool("swag").unwrap().binary_name(), "swag");
+        assert_eq!(
+            GoInstall::for_tool("gotestsum").unwrap().binary_name(),
+            "gotestsum"
+        );
+        // `migrate`'s module ends in `/v4/cmd/migrate`; the LAST segment is
+        // `migrate` (not `v4`), so the produced binary is `migrate`.
+        assert_eq!(
+            GoInstall::for_tool("migrate").unwrap().binary_name(),
+            "migrate"
+        );
     }
 
     #[test]
