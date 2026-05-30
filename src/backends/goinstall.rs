@@ -36,7 +36,7 @@ use crate::engine::{EngineError, Target};
 
 /// The go toolchain version skt compiles the go-module tools with. Bump
 /// deliberately; it pins the build for reproducibility.
-const GO_VERSION: &str = "1.25.5";
+const GO_VERSION: &str = "1.26.3";
 
 /// name → go module path. The produced binary is named after the module's
 /// last path segment (govulncheck, oasdiff, swag, gotestsum, migrate).
@@ -307,7 +307,7 @@ mod tests {
         let gobin = Path::new("/cache/swag/1.16.6/linux-amd64");
         let gopath = Path::new("/cache/.goinstall/gopath");
         let gomodcache = Path::new("/cache/.goinstall/gopath/pkg/mod");
-        let go_bin_dir = Path::new("/cache/go/1.25.5/linux-amd64/go/bin");
+        let go_bin_dir = Path::new("/cache/go/1.26.3/linux-amd64/go/bin");
         let env = GoInstallEnv::new(gobin, gopath, gomodcache, go_bin_dir);
 
         assert_eq!(env.gobin, gobin);
