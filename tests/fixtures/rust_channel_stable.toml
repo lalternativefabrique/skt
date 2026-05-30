@@ -1,0 +1,29 @@
+manifest-version = "2"
+date = "2026-05-28"
+
+[pkg.rust]
+version = "1.96.0 (ac68faa20 2026-05-25)"
+git_commit_hash = "ac68faa20c58cbccd01ee7208bf3b6e93a7d7f96"
+
+[pkg.rust.target.x86_64-unknown-linux-gnu]
+available = true
+url = "https://static.rust-lang.org/dist/2026-05-28/rust-1.96.0-x86_64-unknown-linux-gnu.tar.gz"
+hash = "b691a9e31b1e5498017be91155a1e7501eccf6437e7dc9ff1896e38aa1584dbf"
+xz_url = "https://static.rust-lang.org/dist/2026-05-28/rust-1.96.0-x86_64-unknown-linux-gnu.tar.xz"
+xz_hash = "dee75c3c8f9f600ad75bc0c93249e767d3047845a4dd668327ce43ab039ba266"
+
+[pkg.rust.target.aarch64-unknown-linux-gnu]
+available = false
+
+[pkg.rust.target.aarch64-apple-darwin]
+available = true
+url = "https://static.rust-lang.org/dist/2026-05-28/rust-1.96.0-aarch64-apple-darwin.tar.gz"
+hash = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+
+[pkg.cargo]
+version = "1.96.0 (30a34c682 2026-05-25)"
+
+[pkg.cargo.target.x86_64-unknown-linux-gnu]
+available = true
+url = "https://static.rust-lang.org/dist/2026-05-28/cargo-1.96.0-x86_64-unknown-linux-gnu.tar.gz"
+hash = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"

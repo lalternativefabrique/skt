@@ -3,7 +3,10 @@
 //! name → backend lookup.
 
 pub mod go;
+pub mod goinstall;
 pub mod node;
+pub mod python;
+pub mod rust;
 pub mod toml_backend;
 
 use std::path::{Path, PathBuf};
@@ -29,6 +32,39 @@ pub trait Backend {
 
     /// Locate the executable among the paths produced by extraction.
     fn locate_exe(&self, extracted: &[PathBuf], slot_dir: &Path) -> Result<PathBuf, EngineError>;
+
+    /// Fully own the install for a resolved version, bypassing the engine's
+    /// download → verify → extract → locate flow. Returns `None` by default
+    /// so most backends use the shared path; a backend that doesn't fetch an
+    /// archive (e.g. `go-install`, which compiles via `go install`) returns
+    /// `Some(bin_path)`. The backend writes into `slot_dir` and returns the
+    /// produced binary path; the engine still writes the cache marker.
+    /// `cache_root` is supplied so a backend can install a sibling runtime
+    /// (go-install bootstraps `go` under the same cache).
+    fn custom_install(
+        &self,
+        _resolved: &str,
+        _target: &Target,
+        _slot_dir: &Path,
+        _cache_root: &Path,
+    ) -> Option<Result<PathBuf, EngineError>> {
+        None
+    }
+
+    /// Hook run after extraction, before `locate_exe`, for backends whose
+    /// archive is a multi-component installer rather than a ready-to-run
+    /// layout (e.g. `rust`, whose tarball ships an `install.sh`). The engine
+    /// keeps owning download + checksum verification; this only assembles the
+    /// extracted tree into a usable prefix. Default is a no-op.
+    fn post_extract(
+        &self,
+        _resolved: &str,
+        _target: &Target,
+        _extracted: &[PathBuf],
+        _slot_dir: &Path,
+    ) -> Result<(), EngineError> {
+        Ok(())
+    }
 }
 
 /// Look up a backend by tool name. A native (bespoke Rust) backend wins
@@ -50,6 +86,9 @@ fn native_backend(name: &str) -> Option<Box<dyn Backend>> {
     match name {
         "go" => Some(Box::new(go::Go)),
         "node" => Some(Box::new(node::Node)),
+        "python" => Some(Box::new(python::Python)),
+        "rust" => Some(Box::new(rust::Rust)),
+        "govulncheck" | "oasdiff" | "swag" => Some(Box::new(goinstall::GoInstall::for_tool(name)?)),
         _ => None,
     }
 }
@@ -81,6 +120,14 @@ pub fn install(
         return Ok(InstallReport::new(name, requested, &resolved, &bin, true));
     }
 
+    // A backend that doesn't fetch an archive (go-install) owns the whole
+    // install; the engine still writes the marker for warm-cache reuse.
+    if let Some(result) = backend.custom_install(&resolved, target, slot.dir(), cache_root) {
+        let bin = result?;
+        slot.write_marker(&bin)?;
+        return Ok(InstallReport::new(name, requested, &resolved, &bin, false));
+    }
+
     let artifact = backend.artifact(&resolved, target)?;
     let format = Archive::from_filename(&artifact.filename)?;
 
@@ -97,6 +144,8 @@ pub fn install(
     // For a raw (uncompressed) binary the download filename is the binary
     // name; container formats ignore the hint.
     let extracted = format.extract(tmp.path(), slot.dir(), &artifact.filename)?;
+    // Multi-component installers (rust) assemble the extracted tree here.
+    backend.post_extract(&resolved, target, &extracted, slot.dir())?;
     let bin = backend.locate_exe(&extracted, slot.dir())?;
     slot.write_marker(&bin)?;
 
