@@ -1,0 +1,42 @@
+[
+  {
+    "version": "go1.25.5",
+    "stable": true,
+    "files": [
+      {
+        "filename": "go1.25.5.linux-amd64.tar.gz",
+        "os": "linux",
+        "arch": "amd64",
+        "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "kind": "archive"
+      },
+      {
+        "filename": "go1.25.5.linux-amd64.msi",
+        "os": "linux",
+        "arch": "amd64",
+        "sha256": "9999999999999999999999999999999999999999999999999999999999999999",
+        "kind": "installer"
+      },
+      {
+        "filename": "go1.25.5.darwin-arm64.tar.gz",
+        "os": "darwin",
+        "arch": "arm64",
+        "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "kind": "archive"
+      }
+    ]
+  },
+  {
+    "version": "go1.24.0",
+    "stable": true,
+    "files": [
+      {
+        "filename": "go1.24.0.linux-amd64.tar.gz",
+        "os": "linux",
+        "arch": "amd64",
+        "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "kind": "archive"
+      }
+    ]
+  }
+]

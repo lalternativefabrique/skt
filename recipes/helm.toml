@@ -1,0 +1,20 @@
+name = "helm"
+type = "cli"
+
+# helm's tar.gz unpacks to a top-level <os>-<arch>/ directory holding the
+# binary; exe-path is tokenised so it resolves to e.g. linux-amd64/helm.
+[platform.linux]
+download-file = "helm-v{version}-{os}-{arch}.tar.gz"
+checksum-file = "helm-v{version}-{os}-{arch}.tar.gz.sha256"
+exe-path = "{os}-{arch}/helm"
+
+[platform.darwin]
+download-file = "helm-v{version}-{os}-{arch}.tar.gz"
+checksum-file = "helm-v{version}-{os}-{arch}.tar.gz.sha256"
+exe-path = "{os}-{arch}/helm"
+
+[install]
+download-url = "https://get.helm.sh/{download_file}"
+checksum-url = "https://get.helm.sh/{checksum_file}"
+# The .sha256 sibling holds a single bare hex digest for this archive.
+checksum-style = "single"

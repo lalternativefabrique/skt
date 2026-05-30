@@ -1,0 +1,27 @@
+[package]
+name = "skt"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.81"
+description = "skalpai toolchain — standalone Rust toolchain/version manager"
+license = "MIT"
+
+[[bin]]
+name = "skt"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+ureq = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+flate2 = "1"
+tar = "0.4"
+thiserror = "1"
+tempfile = "3"
+toml = "0.8"
+regex = "1"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+include_dir = "0.7"
