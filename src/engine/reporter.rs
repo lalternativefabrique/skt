@@ -51,6 +51,57 @@ impl ResolveReport {
     }
 }
 
+/// One installed entry in the `list` JSON output.
+#[derive(Debug, Clone, Serialize)]
+pub struct ListEntry {
+    pub tool: String,
+    pub version: String,
+    pub os: String,
+    pub arch: String,
+    pub bin: String,
+}
+
+impl ListEntry {
+    pub fn from_inventory(e: &crate::engine::inventory::Entry) -> Self {
+        Self {
+            tool: e.tool.clone(),
+            version: e.version.clone(),
+            os: e.os.clone(),
+            arch: e.arch.clone(),
+            bin: e.bin.to_string_lossy().into_owned(),
+        }
+    }
+}
+
+/// The `clean` result: the paths removed plus an approximate freed-byte count.
+#[derive(Debug, Clone, Serialize)]
+pub struct CleanReport {
+    pub removed: Vec<String>,
+    pub freed_bytes: u64,
+}
+
+impl CleanReport {
+    pub fn from_removed(r: &crate::engine::inventory::Removed) -> Self {
+        Self {
+            removed: r
+                .paths
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect(),
+            freed_bytes: r.freed_bytes,
+        }
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("CleanReport serializes")
+    }
+}
+
+/// Serialize a list of entries as a JSON array.
+pub fn list_to_json(entries: &[ListEntry]) -> String {
+    serde_json::to_string(entries).expect("ListEntry array serializes")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

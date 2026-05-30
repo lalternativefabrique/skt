@@ -3,8 +3,10 @@
 
 pub mod cache;
 pub mod checksum;
+pub mod exec_env;
 pub mod extract;
 pub mod http;
+pub mod inventory;
 pub mod platform;
 pub mod reporter;
 
