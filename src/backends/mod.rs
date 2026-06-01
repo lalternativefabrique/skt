@@ -2,13 +2,18 @@
 //! plus the install/resolve orchestration shared across backends and the
 //! name → backend lookup.
 
+pub mod deno;
+pub mod dotnet;
 pub mod go;
 pub mod goinstall;
 pub mod node;
+pub mod php;
 pub mod pnpm;
 pub mod python;
+pub mod ruby;
 pub mod rust;
 pub mod toml_backend;
+pub mod zig;
 
 use std::path::{Path, PathBuf};
 
@@ -31,8 +36,18 @@ pub trait Backend {
     /// version on a target.
     fn artifact(&self, resolved: &str, target: &Target) -> Result<Artifact, EngineError>;
 
-    /// Locate the executable among the paths produced by extraction.
-    fn locate_exe(&self, extracted: &[PathBuf], slot_dir: &Path) -> Result<PathBuf, EngineError>;
+    /// Locate the executable among the paths produced by extraction. The
+    /// `target` is supplied so a backend whose exe-path carries `{os}` /
+    /// `{arch}` / `{version}` tokens can render them before matching (the
+    /// declarative TOML backend relies on this for raw downloads whose
+    /// asset name encodes the platform, e.g. `buf-{os}-{arch}`).
+    fn locate_exe(
+        &self,
+        extracted: &[PathBuf],
+        slot_dir: &Path,
+        resolved: &str,
+        target: &Target,
+    ) -> Result<PathBuf, EngineError>;
 
     /// Fully own the install for a resolved version, bypassing the engine's
     /// download → verify → extract → locate flow. Returns `None` by default
@@ -84,12 +99,21 @@ pub fn lookup(name: &str) -> Result<Box<dyn Backend>, EngineError> {
 /// Bespoke Rust backends, keyed by name. Returns `None` so the caller
 /// falls through to the declarative registry.
 fn native_backend(name: &str) -> Option<Box<dyn Backend>> {
+    // NOTE: dotnet/ruby/php are intentionally NOT registered here. Their
+    // modules carry working version resolution + asset metadata, but each
+    // has an unresolved install blocker (dotnet: sha512 checksums the
+    // sha256-only engine can't verify; ruby/php: no hermetic portable
+    // tarball). Registering a backend that errors at install time would be
+    // a broken tool, so they stay unwired until the blocker is lifted. See
+    // each module's header.
     match name {
+        "deno" => Some(Box::new(deno::Deno)),
         "go" => Some(Box::new(go::Go)),
         "node" => Some(Box::new(node::Node)),
         "pnpm" => Some(Box::new(pnpm::Pnpm)),
         "python" => Some(Box::new(python::Python)),
         "rust" => Some(Box::new(rust::Rust)),
+        "zig" => Some(Box::new(zig::Zig)),
         "govulncheck" | "oasdiff" | "swag" | "gotestsum" | "migrate" => {
             Some(Box::new(goinstall::GoInstall::for_tool(name)?))
         }
@@ -150,7 +174,7 @@ pub fn install(
     let extracted = format.extract(tmp.path(), slot.dir(), &artifact.filename)?;
     // Multi-component installers (rust) assemble the extracted tree here.
     backend.post_extract(&resolved, target, &extracted, slot.dir())?;
-    let bin = backend.locate_exe(&extracted, slot.dir())?;
+    let bin = backend.locate_exe(&extracted, slot.dir(), &resolved, target)?;
     slot.write_marker(&bin)?;
 
     Ok(InstallReport::new(name, requested, &resolved, &bin, false))

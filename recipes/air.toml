@@ -1,0 +1,23 @@
+name = "air"
+type = "cli"
+
+# Asset version has no leading v; checksum file covers both the bare binary
+# and the tar.gz, we take the tar.gz which holds the `air` binary.
+[platform.linux]
+download-file = "air_{version}_{os}_{arch}.tar.gz"
+checksum-file = "air_{version}_checksums.txt"
+exe-path = "air"
+
+[platform.darwin]
+download-file = "air_{version}_{os}_{arch}.tar.gz"
+checksum-file = "air_{version}_checksums.txt"
+exe-path = "air"
+
+[install]
+download-url = "https://github.com/air-verse/air/releases/download/v{version}/{download_file}"
+checksum-url = "https://github.com/air-verse/air/releases/download/v{version}/{checksum_file}"
+checksum-style = "combined"
+
+[resolve]
+git-url = "https://github.com/air-verse/air"
+version-pattern = "^v((?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+))$"

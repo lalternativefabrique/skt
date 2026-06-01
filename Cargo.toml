@@ -18,6 +18,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 flate2 = "1"
+# tar.xz extraction (zig, shellcheck). Streaming XzDecoder<R>: Read plugs
+# into tar::Archive exactly like flate2's GzDecoder.
+xz2 = "0.1"
 tar = "0.4"
 thiserror = "1"
 tempfile = "3"

@@ -100,7 +100,13 @@ impl Backend for Rust {
     }
 
     /// The unified bin dir holds rustc (and cargo); report rustc.
-    fn locate_exe(&self, _extracted: &[PathBuf], slot_dir: &Path) -> Result<PathBuf, EngineError> {
+    fn locate_exe(
+        &self,
+        _extracted: &[PathBuf],
+        slot_dir: &Path,
+        _resolved: &str,
+        _target: &Target,
+    ) -> Result<PathBuf, EngineError> {
         let rustc = slot_dir.join("bin").join("rustc");
         if rustc.exists() {
             return Ok(rustc);

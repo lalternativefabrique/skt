@@ -1,0 +1,28 @@
+name = "just"
+type = "cli"
+
+# Rust-style target triples differ per OS (musl vs apple-darwin), so the
+# full triple is baked into each platform's download-file rather than the
+# shared {os} token. Tag has no leading v.
+[platform.linux]
+download-file = "just-{version}-{arch}-unknown-linux-musl.tar.gz"
+checksum-file = "SHA256SUMS"
+exe-path = "just"
+
+[platform.darwin]
+download-file = "just-{version}-{arch}-apple-darwin.tar.gz"
+checksum-file = "SHA256SUMS"
+exe-path = "just"
+
+[install]
+download-url = "https://github.com/casey/just/releases/download/{version}/{download_file}"
+checksum-url = "https://github.com/casey/just/releases/download/{version}/{checksum_file}"
+checksum-style = "combined"
+
+[install.arch]
+amd64 = "x86_64"
+arm64 = "aarch64"
+
+[resolve]
+git-url = "https://github.com/casey/just"
+version-pattern = "^((?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+))$"

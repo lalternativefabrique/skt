@@ -1,0 +1,23 @@
+name = "task"
+type = "cli"
+
+# go-task: asset name carries no version (task_<os>_<arch>.tar.gz); the
+# tar.gz holds the bare `task` binary alongside completion scripts.
+[platform.linux]
+download-file = "task_{os}_{arch}.tar.gz"
+checksum-file = "task_checksums.txt"
+exe-path = "task"
+
+[platform.darwin]
+download-file = "task_{os}_{arch}.tar.gz"
+checksum-file = "task_checksums.txt"
+exe-path = "task"
+
+[install]
+download-url = "https://github.com/go-task/task/releases/download/v{version}/{download_file}"
+checksum-url = "https://github.com/go-task/task/releases/download/v{version}/{checksum_file}"
+checksum-style = "combined"
+
+[resolve]
+git-url = "https://github.com/go-task/task"
+version-pattern = "^v((?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+))$"

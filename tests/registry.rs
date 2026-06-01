@@ -7,7 +7,19 @@ use skt::backends::toml_backend::Recipe;
 /// Each shipped recipe must parse and expose at least the linux platform.
 #[test]
 fn embedded_recipes_parse() {
-    for name in ["trivy", "gitleaks", "kubectl", "helm", "bun"] {
+    for name in [
+        "trivy",
+        "gitleaks",
+        "kubectl",
+        "helm",
+        "bun",
+        "golangci-lint",
+        "air",
+        "opentofu",
+        "dive",
+        "task",
+        "just",
+    ] {
         let recipe =
             Recipe::resolve(name).unwrap_or_else(|e| panic!("resolve embedded {name}: {e}"));
         assert_eq!(recipe.name, name);

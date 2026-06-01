@@ -73,7 +73,13 @@ impl Backend for Node {
     /// the bin dir (node, npm, npx) is its parent. We match the `bin/node`
     /// suffix like the go backend, since `locate_exe` gets only the extracted
     /// set and the slot dir.
-    fn locate_exe(&self, extracted: &[PathBuf], slot_dir: &Path) -> Result<PathBuf, EngineError> {
+    fn locate_exe(
+        &self,
+        extracted: &[PathBuf],
+        slot_dir: &Path,
+        _resolved: &str,
+        _target: &Target,
+    ) -> Result<PathBuf, EngineError> {
         let want = Path::new("bin").join("node");
         for p in extracted {
             if p.ends_with(&want) {

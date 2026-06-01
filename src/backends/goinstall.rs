@@ -114,7 +114,13 @@ impl Backend for GoInstall {
         )))
     }
 
-    fn locate_exe(&self, _extracted: &[PathBuf], _slot_dir: &Path) -> Result<PathBuf, EngineError> {
+    fn locate_exe(
+        &self,
+        _extracted: &[PathBuf],
+        _slot_dir: &Path,
+        _resolved: &str,
+        _target: &Target,
+    ) -> Result<PathBuf, EngineError> {
         Err(EngineError::Locate(format!(
             "{} is located by custom_install, not extraction",
             self.name

@@ -176,16 +176,7 @@ impl TomlBackend {
     /// on version/os/arch) so the URL templates can reference them.
     fn render_install(&self, resolved: &str, target: &Target) -> Result<Rendered, EngineError> {
         let platform = self.recipe.platform(&target.os)?;
-        let arch = self.recipe.vendor_arch(&target.arch);
-        let (major, minor, patch) = split_version(resolved)?;
-
-        let mut tokens: HashMap<&str, String> = HashMap::new();
-        tokens.insert("version", resolved.to_string());
-        tokens.insert("versionMajor", major);
-        tokens.insert("versionMinor", minor);
-        tokens.insert("versionPatch", patch);
-        tokens.insert("arch", arch);
-        tokens.insert("os", target.os.clone());
+        let mut tokens = self.base_tokens(resolved, target)?;
 
         let download_file = substitute(&platform.download_file, &tokens)?;
         let checksum_file = substitute(&platform.checksum_file, &tokens)?;
@@ -200,6 +191,37 @@ impl TomlBackend {
             checksum_url,
             download_file,
         })
+    }
+
+    /// The platform/version/arch token table shared by URL rendering and
+    /// exe-path rendering. `{download_file}`/`{checksum_file}` are added by
+    /// `render_install` once it has computed them.
+    fn base_tokens(
+        &self,
+        resolved: &str,
+        target: &Target,
+    ) -> Result<HashMap<&'static str, String>, EngineError> {
+        let arch = self.recipe.vendor_arch(&target.arch);
+        let (major, minor, patch) = split_version(resolved)?;
+        let mut tokens: HashMap<&'static str, String> = HashMap::new();
+        tokens.insert("version", resolved.to_string());
+        tokens.insert("versionMajor", major);
+        tokens.insert("versionMinor", minor);
+        tokens.insert("versionPatch", patch);
+        tokens.insert("arch", arch);
+        tokens.insert("os", target.os.clone());
+        Ok(tokens)
+    }
+
+    /// Render the platform's `exe-path` for (version, target), interpolating
+    /// the same `{os}`/`{arch}`/`{version}` tokens as the download URL so a
+    /// platform-encoded asset name (e.g. `buf-{os}-{arch}` → `buf-linux-amd64`,
+    /// or the upstream `buf-Linux-x86_64` once arch-remapped) is matchable
+    /// against the extracted/copied file.
+    fn render_exe_path(&self, resolved: &str, target: &Target) -> Result<String, EngineError> {
+        let platform = self.recipe.platform(&target.os)?;
+        let tokens = self.base_tokens(resolved, target)?;
+        substitute(&platform.exe_path, &tokens)
     }
 }
 
@@ -248,21 +270,20 @@ impl Backend for TomlBackend {
         })
     }
 
-    fn locate_exe(&self, extracted: &[PathBuf], slot_dir: &Path) -> Result<PathBuf, EngineError> {
-        // Render the exe-path again from the slot's stored target. We don't
-        // have the Target here, so we match by the rendered relative path
-        // recorded at extraction time: the exe-path is resolved against the
-        // slot dir. Because exe-path may contain tokens already rendered in
-        // `artifact`, we recompute it in `install` via the engine — but the
-        // trait only gives us the extracted set + slot dir, so we match on
-        // the basename/suffix of any recorded exe-path candidate.
-        //
-        // Simpler and robust: the engine passes us the extracted paths; the
-        // exe is the one whose path ends with the rendered exe-path. We
-        // can't re-render without a Target, so we fall back to a suffix
-        // match on the configured exe-path's final component, then verify a
-        // single hit.
-        let want_suffix = exe_suffix(&self.recipe);
+    fn locate_exe(
+        &self,
+        extracted: &[PathBuf],
+        slot_dir: &Path,
+        resolved: &str,
+        target: &Target,
+    ) -> Result<PathBuf, EngineError> {
+        // Render the platform's exe-path with the same token table the
+        // download URL uses (`{os}`/`{arch}`/`{version}`…). A `Raw` download
+        // is copied into the slot under its asset name (e.g.
+        // `buf-Linux-x86_64`), so the exe-path that locates it carries those
+        // same platform tokens — they MUST be rendered, or the literal
+        // `buf-{os}-{arch}` never matches the rendered filename on disk.
+        let want_suffix = self.render_exe_path(resolved, target)?;
         let want = slot_dir.join(&want_suffix);
         if extracted.iter().any(|p| p == &want) {
             return Ok(want);
@@ -286,22 +307,6 @@ impl Backend for TomlBackend {
             ))),
         }
     }
-}
-
-/// The exe-path component used for locating the binary after extraction.
-/// Tokens (`{os}`/`{arch}`) are left as-is here; locate matches on the
-/// stable trailing filename component, which never contains a token in any
-/// of the v1 recipes.
-fn exe_suffix(recipe: &Recipe) -> String {
-    // All v1 platform blocks share the same exe-path shape per recipe; take
-    // any one (they're identical across linux/darwin in the v1 set).
-    let any = recipe
-        .platform
-        .values()
-        .next()
-        .map(|p| p.exe_path.clone())
-        .unwrap_or_default();
-    any
 }
 
 /// True if `p`'s final component equals the final component of `suffix`.
@@ -501,6 +506,12 @@ mod tests {
     const HELM: &str = include_str!("../../recipes/helm.toml");
     const KUBECTL: &str = include_str!("../../recipes/kubectl.toml");
     const BUN: &str = include_str!("../../recipes/bun.toml");
+    const GOLANGCI_LINT: &str = include_str!("../../recipes/golangci-lint.toml");
+    const AIR: &str = include_str!("../../recipes/air.toml");
+    const OPENTOFU: &str = include_str!("../../recipes/opentofu.toml");
+    const DIVE: &str = include_str!("../../recipes/dive.toml");
+    const TASK: &str = include_str!("../../recipes/task.toml");
+    const JUST: &str = include_str!("../../recipes/just.toml");
 
     #[test]
     fn renders_trivy_linux_amd64() {
@@ -699,9 +710,235 @@ mod tests {
     }
 
     #[test]
+    fn render_exe_path_interpolates_platform_tokens() {
+        // A raw-binary recipe whose exe-path encodes the platform, like the
+        // buf/cosign/hadolint family. With arch remap amd64→x86_64 and
+        // os linux, the literal `buf-{os}-{arch}` must render to the asset
+        // name the engine copies into the slot.
+        let body = r#"
+name = "buf"
+type = "github-release"
+
+[platform.linux]
+download-file = "buf-{os}-{arch}"
+checksum-file = "sha256.txt"
+exe-path = "buf-{os}-{arch}"
+
+[platform.darwin]
+download-file = "buf-{os}-{arch}"
+checksum-file = "sha256.txt"
+exe-path = "buf-{os}-{arch}"
+
+[install]
+download-url = "https://example.com/{download_file}"
+checksum-url = "https://example.com/{checksum_file}"
+
+[install.arch]
+amd64 = "x86_64"
+arm64 = "aarch64"
+"#;
+        let recipe = Recipe::parse(body).unwrap();
+        let be = TomlBackend::new(recipe);
+        assert_eq!(
+            be.render_exe_path("1.0.0", &target("linux", "amd64"))
+                .unwrap(),
+            "buf-linux-x86_64"
+        );
+        assert_eq!(
+            be.render_exe_path("1.0.0", &target("darwin", "arm64"))
+                .unwrap(),
+            "buf-darwin-aarch64"
+        );
+    }
+
+    #[test]
+    fn locate_exe_matches_rendered_raw_asset() {
+        // The Raw download is copied to <slot>/buf-Linux-x86_64-style name;
+        // here amd64→x86_64, so locate must match the rendered exe-path
+        // against the file the engine placed in the slot.
+        let body = r#"
+name = "buf"
+type = "github-release"
+
+[platform.linux]
+download-file = "buf-{os}-{arch}"
+checksum-file = "sha256.txt"
+exe-path = "buf-{os}-{arch}"
+
+[install]
+download-url = "https://example.com/{download_file}"
+checksum-url = "https://example.com/{checksum_file}"
+
+[install.arch]
+amd64 = "x86_64"
+"#;
+        let recipe = Recipe::parse(body).unwrap();
+        let be = TomlBackend::new(recipe);
+        let slot = PathBuf::from("/tmp/skt-slot");
+        // The engine's Raw extract names the file after download-file.
+        let extracted = vec![slot.join("buf-linux-x86_64")];
+        let found = be
+            .locate_exe(&extracted, &slot, "1.0.0", &target("linux", "amd64"))
+            .unwrap();
+        assert_eq!(found, slot.join("buf-linux-x86_64"));
+    }
+
+    #[test]
+    fn locate_exe_unrendered_literal_would_not_match() {
+        // Guard the regression: a slot file named with rendered tokens must
+        // NOT be found if we (wrongly) matched the literal `{os}`/`{arch}`.
+        // Here we feed an extracted set with only the rendered name; the
+        // match succeeds only because render happens before comparison.
+        let body = r#"
+name = "buf"
+type = "github-release"
+
+[platform.linux]
+download-file = "buf-{os}-{arch}"
+checksum-file = "sha256.txt"
+exe-path = "buf-{os}-{arch}"
+
+[install]
+download-url = "https://example.com/{download_file}"
+checksum-url = "https://example.com/{checksum_file}"
+"#;
+        let recipe = Recipe::parse(body).unwrap();
+        let be = TomlBackend::new(recipe);
+        let slot = PathBuf::from("/tmp/skt-slot");
+        // No arch remap → arch token is the engine token `amd64`.
+        let extracted = vec![slot.join("buf-linux-amd64")];
+        let found = be
+            .locate_exe(&extracted, &slot, "1.0.0", &target("linux", "amd64"))
+            .unwrap();
+        assert_eq!(found, slot.join("buf-linux-amd64"));
+    }
+
+    #[test]
     fn missing_platform_section_errors() {
         let recipe = Recipe::parse(TRIVY).unwrap();
         let err = recipe.platform("windows").unwrap_err();
         assert!(err.to_string().contains("platform.windows"));
+    }
+
+    #[test]
+    fn renders_golangci_lint_linux_amd64() {
+        let be = TomlBackend::new(Recipe::parse(GOLANGCI_LINT).unwrap());
+        let r = be
+            .render_install("2.12.2", &target("linux", "amd64"))
+            .unwrap();
+        assert_eq!(r.download_file, "golangci-lint-2.12.2-linux-amd64.tar.gz");
+        assert_eq!(
+            r.download_url,
+            "https://github.com/golangci/golangci-lint/releases/download/v2.12.2/golangci-lint-2.12.2-linux-amd64.tar.gz"
+        );
+        assert_eq!(
+            r.checksum_url,
+            "https://github.com/golangci/golangci-lint/releases/download/v2.12.2/golangci-lint-2.12.2-checksums.txt"
+        );
+    }
+
+    #[test]
+    fn golangci_lint_exe_path_tokenises_subdir() {
+        // exe-path carries the versioned subdir; verify it renders so locate
+        // can match the extracted golangci-lint-<v>-<os>-<arch>/golangci-lint.
+        let recipe = Recipe::parse(GOLANGCI_LINT).unwrap();
+        let platform = recipe.platform("linux").unwrap();
+        let mut tokens: HashMap<&str, String> = HashMap::new();
+        tokens.insert("version", "2.12.2".into());
+        tokens.insert("os", "linux".into());
+        tokens.insert("arch", "amd64".into());
+        assert_eq!(
+            substitute(&platform.exe_path, &tokens).unwrap(),
+            "golangci-lint-2.12.2-linux-amd64/golangci-lint"
+        );
+    }
+
+    #[test]
+    fn renders_air_linux_amd64() {
+        let be = TomlBackend::new(Recipe::parse(AIR).unwrap());
+        let r = be
+            .render_install("1.65.3", &target("linux", "amd64"))
+            .unwrap();
+        assert_eq!(r.download_file, "air_1.65.3_linux_amd64.tar.gz");
+        assert_eq!(
+            r.download_url,
+            "https://github.com/air-verse/air/releases/download/v1.65.3/air_1.65.3_linux_amd64.tar.gz"
+        );
+        assert_eq!(
+            r.checksum_url,
+            "https://github.com/air-verse/air/releases/download/v1.65.3/air_1.65.3_checksums.txt"
+        );
+    }
+
+    #[test]
+    fn renders_opentofu_linux_amd64() {
+        let be = TomlBackend::new(Recipe::parse(OPENTOFU).unwrap());
+        let r = be
+            .render_install("1.12.1", &target("linux", "amd64"))
+            .unwrap();
+        assert_eq!(r.download_file, "tofu_1.12.1_linux_amd64.tar.gz");
+        assert_eq!(
+            r.download_url,
+            "https://github.com/opentofu/opentofu/releases/download/v1.12.1/tofu_1.12.1_linux_amd64.tar.gz"
+        );
+        assert_eq!(
+            r.checksum_url,
+            "https://github.com/opentofu/opentofu/releases/download/v1.12.1/tofu_1.12.1_SHA256SUMS"
+        );
+    }
+
+    #[test]
+    fn renders_dive_darwin_arm64() {
+        let be = TomlBackend::new(Recipe::parse(DIVE).unwrap());
+        let r = be
+            .render_install("0.13.1", &target("darwin", "arm64"))
+            .unwrap();
+        assert_eq!(r.download_file, "dive_0.13.1_darwin_arm64.tar.gz");
+        assert_eq!(
+            r.download_url,
+            "https://github.com/wagoodman/dive/releases/download/v0.13.1/dive_0.13.1_darwin_arm64.tar.gz"
+        );
+    }
+
+    #[test]
+    fn renders_task_versionless_asset() {
+        // go-task asset name carries no version; the URL tag still does.
+        let be = TomlBackend::new(Recipe::parse(TASK).unwrap());
+        let r = be
+            .render_install("3.51.1", &target("linux", "amd64"))
+            .unwrap();
+        assert_eq!(r.download_file, "task_linux_amd64.tar.gz");
+        assert_eq!(
+            r.download_url,
+            "https://github.com/go-task/task/releases/download/v3.51.1/task_linux_amd64.tar.gz"
+        );
+        assert_eq!(
+            r.checksum_url,
+            "https://github.com/go-task/task/releases/download/v3.51.1/task_checksums.txt"
+        );
+    }
+
+    #[test]
+    fn renders_just_rust_triples_per_os() {
+        let be = TomlBackend::new(Recipe::parse(JUST).unwrap());
+        let linux = be
+            .render_install("1.51.0", &target("linux", "amd64"))
+            .unwrap();
+        assert_eq!(
+            linux.download_file,
+            "just-1.51.0-x86_64-unknown-linux-musl.tar.gz"
+        );
+        // No leading v in the tag for just.
+        assert_eq!(
+            linux.download_url,
+            "https://github.com/casey/just/releases/download/1.51.0/just-1.51.0-x86_64-unknown-linux-musl.tar.gz"
+        );
+        let darwin = be
+            .render_install("1.51.0", &target("darwin", "arm64"))
+            .unwrap();
+        assert_eq!(
+            darwin.download_file,
+            "just-1.51.0-aarch64-apple-darwin.tar.gz"
+        );
     }
 }

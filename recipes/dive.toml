@@ -1,0 +1,22 @@
+name = "dive"
+type = "cli"
+
+# Asset version has no leading v; tar.gz holds the bare `dive` binary.
+[platform.linux]
+download-file = "dive_{version}_{os}_{arch}.tar.gz"
+checksum-file = "dive_{version}_checksums.txt"
+exe-path = "dive"
+
+[platform.darwin]
+download-file = "dive_{version}_{os}_{arch}.tar.gz"
+checksum-file = "dive_{version}_checksums.txt"
+exe-path = "dive"
+
+[install]
+download-url = "https://github.com/wagoodman/dive/releases/download/v{version}/{download_file}"
+checksum-url = "https://github.com/wagoodman/dive/releases/download/v{version}/{checksum_file}"
+checksum-style = "combined"
+
+[resolve]
+git-url = "https://github.com/wagoodman/dive"
+version-pattern = "^v((?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+))$"

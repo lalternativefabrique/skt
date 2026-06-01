@@ -78,7 +78,13 @@ impl Backend for Python {
     }
 
     /// The `install_only` archive unpacks to `<slot>/python/bin/python3`.
-    fn locate_exe(&self, extracted: &[PathBuf], slot_dir: &Path) -> Result<PathBuf, EngineError> {
+    fn locate_exe(
+        &self,
+        extracted: &[PathBuf],
+        slot_dir: &Path,
+        _resolved: &str,
+        _target: &Target,
+    ) -> Result<PathBuf, EngineError> {
         let want = Path::new("python").join("bin").join("python3");
         for p in extracted {
             if p.ends_with(&want) {

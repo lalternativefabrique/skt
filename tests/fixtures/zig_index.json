@@ -1,0 +1,60 @@
+{
+  "master": {
+    "version": "0.14.0-dev.1+abc",
+    "date": "2026-05-01",
+    "docs": "https://ziglang.org/documentation/master/",
+    "x86_64-linux": {
+      "tarball": "https://ziglang.org/builds/zig-x86_64-linux-0.14.0-dev.1+abc.tar.xz",
+      "shasum": "0000000000000000000000000000000000000000000000000000000000000000",
+      "size": "50000000"
+    },
+    "aarch64-macos": {
+      "tarball": "https://ziglang.org/builds/zig-aarch64-macos-0.14.0-dev.1+abc.tar.xz",
+      "shasum": "0000000000000000000000000000000000000000000000000000000000000001",
+      "size": "48000000"
+    }
+  },
+  "0.13.0": {
+    "version": "0.13.0",
+    "date": "2024-06-07",
+    "docs": "https://ziglang.org/documentation/0.13.0/",
+    "x86_64-linux": {
+      "tarball": "https://ziglang.org/download/0.13.0/zig-x86_64-linux-0.13.0.tar.xz",
+      "shasum": "1111111111111111111111111111111111111111111111111111111111111111",
+      "size": "55000000"
+    },
+    "aarch64-linux": {
+      "tarball": "https://ziglang.org/download/0.13.0/zig-aarch64-linux-0.13.0.tar.xz",
+      "shasum": "2222222222222222222222222222222222222222222222222222222222222222",
+      "size": "53000000"
+    },
+    "x86_64-macos": {
+      "tarball": "https://ziglang.org/download/0.13.0/zig-x86_64-macos-0.13.0.tar.xz",
+      "shasum": "3333333333333333333333333333333333333333333333333333333333333333",
+      "size": "52000000"
+    },
+    "aarch64-macos": {
+      "tarball": "https://ziglang.org/download/0.13.0/zig-aarch64-macos-0.13.0.tar.xz",
+      "shasum": "4444444444444444444444444444444444444444444444444444444444444444",
+      "size": "51000000"
+    }
+  },
+  "0.12.1": {
+    "version": "0.12.1",
+    "date": "2024-06-08",
+    "x86_64-linux": {
+      "tarball": "https://ziglang.org/download/0.12.1/zig-x86_64-linux-0.12.1.tar.xz",
+      "shasum": "5555555555555555555555555555555555555555555555555555555555555555",
+      "size": "55000000"
+    }
+  },
+  "0.12.0": {
+    "version": "0.12.0",
+    "date": "2024-04-20",
+    "x86_64-linux": {
+      "tarball": "https://ziglang.org/download/0.12.0/zig-x86_64-linux-0.12.0.tar.xz",
+      "shasum": "6666666666666666666666666666666666666666666666666666666666666666",
+      "size": "55000000"
+    }
+  }
+}

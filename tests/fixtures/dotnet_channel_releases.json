@@ -1,0 +1,39 @@
+{
+  "channel-version": "10.0",
+  "latest-release": "10.0.5",
+  "latest-sdk": "10.0.300",
+  "releases": [
+    {
+      "release-version": "10.0.5",
+      "sdk": {
+        "version": "10.0.300",
+        "files": [
+          {
+            "name": "dotnet-sdk-10.0.300-linux-x64.tar.gz",
+            "rid": "linux-x64",
+            "url": "https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.300/dotnet-sdk-10.0.300-linux-x64.tar.gz",
+            "hash": "a0c404c1a2f85d70e32392ce297eb388c0310c519521b538a031a895469444c67f347d4f9ca1f8441f525967a89c9b75e2cd1676da486f95118cf4025c38d904"
+          },
+          {
+            "name": "dotnet-sdk-10.0.300-linux-arm64.tar.gz",
+            "rid": "linux-arm64",
+            "url": "https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.300/dotnet-sdk-10.0.300-linux-arm64.tar.gz",
+            "hash": "b1d515d2b3f96e81f43403df308fc499d1421d62a632c649b142b9a6570555d78f458e5f0db2f9552f636a78b9adac86f3de2787eb597f06229cf5136d49ea15"
+          },
+          {
+            "name": "dotnet-sdk-10.0.300-osx-arm64.tar.gz",
+            "rid": "osx-arm64",
+            "url": "https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.300/dotnet-sdk-10.0.300-osx-arm64.tar.gz",
+            "hash": "c2e626e3c4007f92054514ea419fd5aae2532e73b743d75ac253cab768166e89af569f6a1ec30aa663747b9ca0bbd97a04ef3898fc6a8a07330ee6247e5afb26"
+          },
+          {
+            "name": "dotnet-sdk-10.0.300-win-x64.zip",
+            "rid": "win-x64",
+            "url": "https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.300/dotnet-sdk-10.0.300-win-x64.zip",
+            "hash": "d3f737f4d5118fa3165625fb52a0e6bbf3643f84c854e86bd364dbc879277f9ab06aa07b2fd41bb774858ca1bbce08ab15f04999fd7b9b18441ff7358f6bc370"
+          }
+        ]
+      }
+    }
+  ]
+}

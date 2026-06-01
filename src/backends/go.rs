@@ -40,7 +40,13 @@ impl Backend for Go {
     }
 
     /// go's archive unpacks to `<slot>/go/bin/go`.
-    fn locate_exe(&self, extracted: &[PathBuf], slot_dir: &Path) -> Result<PathBuf, EngineError> {
+    fn locate_exe(
+        &self,
+        extracted: &[PathBuf],
+        slot_dir: &Path,
+        _resolved: &str,
+        _target: &Target,
+    ) -> Result<PathBuf, EngineError> {
         let want = slot_dir.join("go").join("bin").join("go");
         if extracted.iter().any(|p| p == &want) {
             return Ok(want);

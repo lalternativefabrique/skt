@@ -1,12 +1,12 @@
-//! Archive extraction. tar.gz and zip today; the `Archive` enum leaves
-//! room for xz later without changing call sites. A "raw" variant covers
-//! tools shipped as a bare uncompressed binary (kubectl).
+//! Archive extraction. tar.gz, tar.xz, and zip today. A "raw" variant
+//! covers tools shipped as a bare uncompressed binary (kubectl).
 
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use flate2::read::GzDecoder;
+use xz2::read::XzDecoder;
 
 use crate::engine::EngineError;
 
@@ -15,6 +15,7 @@ use crate::engine::EngineError;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Archive {
     TarGz,
+    TarXz,
     Zip,
     Raw,
 }
@@ -27,14 +28,13 @@ impl Archive {
     pub fn from_filename(name: &str) -> Result<Self, EngineError> {
         if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
             Ok(Archive::TarGz)
+        } else if name.ends_with(".tar.xz") || name.ends_with(".txz") {
+            // xz-compressed tar (zig, shellcheck). Decoded with the same
+            // streaming Read → tar::Archive path as gzip.
+            Ok(Archive::TarXz)
         } else if name.ends_with(".zip") {
             Ok(Archive::Zip)
-        } else if name.ends_with(".tar.xz")
-            || name.ends_with(".txz")
-            || name.ends_with(".tar.bz2")
-            || name.ends_with(".tar")
-            || name.ends_with(".gz")
-        {
+        } else if name.ends_with(".tar.bz2") || name.ends_with(".tar") || name.ends_with(".gz") {
             // Recognised-but-unsupported container: error rather than
             // mis-treating it as a raw binary.
             Err(EngineError::UnsupportedArchive(name.to_string()))
@@ -54,17 +54,26 @@ impl Archive {
         raw_name: &str,
     ) -> Result<Vec<PathBuf>, EngineError> {
         match self {
-            Archive::TarGz => untar_gz(archive_path, dest_dir),
+            Archive::TarGz => {
+                let file = File::open(archive_path).map_err(EngineError::Io)?;
+                untar(GzDecoder::new(file), dest_dir)
+            }
+            Archive::TarXz => {
+                let file = File::open(archive_path).map_err(EngineError::Io)?;
+                untar(XzDecoder::new(file), dest_dir)
+            }
             Archive::Zip => unzip(archive_path, dest_dir),
             Archive::Raw => copy_raw(archive_path, dest_dir, raw_name),
         }
     }
 }
 
-fn untar_gz(archive_path: &Path, dest_dir: &Path) -> Result<Vec<PathBuf>, EngineError> {
+/// Unpack a tar stream (already decompressed by the caller's `Read`) into
+/// `dest_dir`, returning every extracted path. Shared by the gzip and xz
+/// paths since only the decompressor differs.
+fn untar<R: io::Read>(reader: R, dest_dir: &Path) -> Result<Vec<PathBuf>, EngineError> {
     std::fs::create_dir_all(dest_dir).map_err(EngineError::Io)?;
-    let file = File::open(archive_path).map_err(EngineError::Io)?;
-    let mut archive = tar::Archive::new(GzDecoder::new(file));
+    let mut archive = tar::Archive::new(reader);
     archive.set_preserve_permissions(true);
 
     let mut written = Vec::new();
@@ -178,6 +187,16 @@ mod tests {
     }
 
     #[test]
+    fn infers_tar_xz() {
+        // zig ships zig-x86_64-linux-0.16.0.tar.xz; shellcheck likewise.
+        assert_eq!(
+            Archive::from_filename("zig-x86_64-linux-0.16.0.tar.xz").unwrap(),
+            Archive::TarXz
+        );
+        assert_eq!(Archive::from_filename("x.txz").unwrap(), Archive::TarXz);
+    }
+
+    #[test]
     fn infers_zip() {
         assert_eq!(
             Archive::from_filename("bun-linux-x64.zip").unwrap(),
@@ -193,7 +212,7 @@ mod tests {
 
     #[test]
     fn rejects_recognised_unsupported_containers() {
-        assert!(Archive::from_filename("foo.tar.xz").is_err());
+        assert!(Archive::from_filename("foo.tar.bz2").is_err());
         assert!(Archive::from_filename("foo.tar").is_err());
         assert!(Archive::from_filename("foo.gz").is_err());
     }
@@ -225,6 +244,40 @@ mod tests {
             let mode = std::fs::metadata(&bin).unwrap().permissions().mode();
             assert_eq!(mode & 0o111, 0o111, "executable bit preserved");
         }
+    }
+
+    #[test]
+    fn untars_xz_nested_entry() {
+        // Build a minimal .tar.xz in-memory (one nested file), then extract.
+        let mut tar_bytes = Vec::new();
+        {
+            let mut builder = tar::Builder::new(&mut tar_bytes);
+            let body = b"zig-binary\n";
+            let mut header = tar::Header::new_gnu();
+            header.set_size(body.len() as u64);
+            header.set_mode(0o755);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, "zig-x86_64-linux-0.16.0/zig", &body[..])
+                .unwrap();
+            builder.finish().unwrap();
+        }
+        let mut xz_bytes = Vec::new();
+        {
+            let mut enc = xz2::write::XzEncoder::new(&mut xz_bytes, 6);
+            enc.write_all(&tar_bytes).unwrap();
+            enc.finish().unwrap();
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let arc = tmp.path().join("zig.tar.xz");
+        std::fs::write(&arc, &xz_bytes).unwrap();
+
+        let out = tmp.path().join("dest");
+        let written = Archive::TarXz.extract(&arc, &out, "ignored").unwrap();
+        let bin = out.join("zig-x86_64-linux-0.16.0/zig");
+        assert!(bin.exists());
+        assert!(written.contains(&bin));
+        assert_eq!(std::fs::read(&bin).unwrap(), b"zig-binary\n");
     }
 
     #[test]
