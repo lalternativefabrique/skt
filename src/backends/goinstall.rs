@@ -19,7 +19,11 @@
 //! redirected into a shared `<cache>/.goinstall/gopath` subtree so the
 //! module download cache is reused across tools and never pollutes the
 //! user's real `$GOPATH`. `CGO_ENABLED=0` keeps the build hermetic (no C
-//! toolchain dependency).
+//! toolchain dependency). `GOTOOLCHAIN=local` pins the build to the resolved
+//! go (which IS the pinned version) so go never auto-downloads/re-execs a
+//! toolchain into our redirected (empty) GOMODCACHE — that re-exec is what
+//! caused "cannot find GOROOT directory" when the inherited GOTOOLCHAIN was
+//! `auto`.
 //!
 //! ## name → module table
 //!
@@ -195,6 +199,7 @@ pub struct GoInstallEnv {
     pub gopath: PathBuf,
     pub gomodcache: PathBuf,
     pub cgo_enabled: &'static str,
+    pub gotoolchain: &'static str,
     pub path: std::ffi::OsString,
 }
 
@@ -210,6 +215,8 @@ impl GoInstallEnv {
             gopath: gopath.to_path_buf(),
             gomodcache: gomodcache.to_path_buf(),
             cgo_enabled: "0",
+            // Use the baked go; never re-exec into a downloaded toolchain.
+            gotoolchain: "local",
             path,
         }
     }
@@ -219,6 +226,7 @@ impl GoInstallEnv {
             .env("GOPATH", &self.gopath)
             .env("GOMODCACHE", &self.gomodcache)
             .env("CGO_ENABLED", self.cgo_enabled)
+            .env("GOTOOLCHAIN", self.gotoolchain)
             .env("PATH", &self.path);
     }
 }
@@ -320,6 +328,8 @@ mod tests {
         assert_eq!(env.gopath, gopath);
         assert_eq!(env.gomodcache, gomodcache);
         assert_eq!(env.cgo_enabled, "0");
+        // Pin to the baked go; never re-exec into a downloaded toolchain.
+        assert_eq!(env.gotoolchain, "local");
         // The resolved go's bin dir is first on PATH so the child uses it.
         let first = std::env::split_paths(&env.path).next().unwrap();
         assert_eq!(first, go_bin_dir);
