@@ -1,0 +1,23 @@
+name = "nuclei"
+type = "cli"
+
+# Assets are zips holding the bare `nuclei` binary; arch is used as-is
+# (amd64/arm64), no remap. Darwin uses `macOS`, not `darwin`.
+[platform.linux]
+download-file = "nuclei_{version}_linux_{arch}.zip"
+checksum-file = "nuclei_{version}_checksums.txt"
+exe-path = "nuclei"
+
+[platform.darwin]
+download-file = "nuclei_{version}_macOS_{arch}.zip"
+checksum-file = "nuclei_{version}_checksums.txt"
+exe-path = "nuclei"
+
+[install]
+download-url = "https://github.com/projectdiscovery/nuclei/releases/download/v{version}/{download_file}"
+checksum-url = "https://github.com/projectdiscovery/nuclei/releases/download/v{version}/{checksum_file}"
+checksum-style = "combined"
+
+[resolve]
+git-url = "https://github.com/projectdiscovery/nuclei"
+version-pattern = "^v((?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+))$"
