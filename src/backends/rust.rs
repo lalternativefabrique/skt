@@ -96,6 +96,9 @@ impl Backend for Rust {
         if rustdoc.exists() {
             link_into(&bin, &rustdoc, "rustdoc")?;
         }
+
+        // std ships as a separate component; graft its rlibs into rustc's sysroot.
+        link_std_into_sysroot(&root, &triple)?;
         Ok(())
     }
 
@@ -116,6 +119,35 @@ impl Backend for Rust {
             slot_dir.display()
         )))
     }
+}
+
+/// Point rustc's sysroot at the std component's rlibs. rustc looks under
+/// `rustc/lib/rustlib/<triple>/lib`, but std unpacks into the sibling
+/// `rust-std-<triple>` component — symlink that lib dir into the sysroot.
+fn link_std_into_sysroot(root: &Path, triple: &str) -> Result<(), EngineError> {
+    let std_lib = root
+        .join(format!("rust-std-{triple}"))
+        .join("lib")
+        .join("rustlib")
+        .join(triple)
+        .join("lib");
+    if !std_lib.exists() {
+        return Err(EngineError::Locate(format!(
+            "rust: expected std component lib at {}",
+            std_lib.display()
+        )));
+    }
+    let target_dir = root
+        .join("rustc")
+        .join("lib")
+        .join("rustlib")
+        .join(triple);
+    std::fs::create_dir_all(&target_dir).map_err(EngineError::Io)?;
+    let link = target_dir.join("lib");
+    if link.exists() {
+        return Ok(());
+    }
+    symlink(&std_lib, &link)
 }
 
 /// Create `bin/<name>` as a symlink to `target`, replacing any stale link.
