@@ -1,0 +1,22 @@
+name = "gdu"
+type = "cli"
+
+# tgz holds the binary under its own asset-style name, not bare `gdu`.
+[platform.linux]
+download-file = "gdu_linux_{arch}.tgz"
+checksum-file = "sha256sums.txt"
+exe-path = "gdu_linux_{arch}"
+
+[platform.darwin]
+download-file = "gdu_darwin_{arch}.tgz"
+checksum-file = "sha256sums.txt"
+exe-path = "gdu_darwin_{arch}"
+
+[install]
+download-url = "https://github.com/dundee/gdu/releases/download/v{version}/{download_file}"
+checksum-url = "https://github.com/dundee/gdu/releases/download/v{version}/{checksum_file}"
+checksum-style = "combined"
+
+[resolve]
+git-url = "https://github.com/dundee/gdu"
+version-pattern = "^v((?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+))$"
