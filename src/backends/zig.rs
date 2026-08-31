@@ -97,7 +97,9 @@ impl Backend for Zig {
     }
 
     /// zig's tarball unpacks to `<slot>/zig-.../zig`; the exact dir name
-    /// varies by version/naming era, so match the `zig` basename.
+    /// varies by version/naming era, so match the `zig` basename. The
+    /// archive also ships `lib/std/zig/` (a directory, not the binary),
+    /// so the match must reject non-files or it can pick that up instead.
     fn locate_exe(
         &self,
         extracted: &[PathBuf],
@@ -106,7 +108,7 @@ impl Backend for Zig {
         _target: &Target,
     ) -> Result<PathBuf, EngineError> {
         for p in extracted {
-            if p.file_name().is_some_and(|n| n == "zig") {
+            if p.file_name().is_some_and(|n| n == "zig") && p.is_file() {
                 return Ok(p.clone());
             }
         }
@@ -361,5 +363,28 @@ mod tests {
         assert!(resolve(&index(), "9.9.9").is_err());
         assert!(resolve(&index(), "stable").is_err());
         assert!(resolve(&index(), "0.x").is_err());
+    }
+
+    #[test]
+    fn locate_exe_skips_lib_std_zig_directory() {
+        // 0.16.0 ships lib/std/zig/ (a directory) alongside the real
+        // zig-x86_64-linux-0.16.0/zig binary; a directory named "zig" must
+        // never be picked over the actual executable.
+        let tmp = tempfile::tempdir().unwrap();
+        let slot = tmp.path();
+
+        let dir_named_zig = slot.join("zig-x86_64-linux-0.16.0/lib/std/zig");
+        std::fs::create_dir_all(&dir_named_zig).unwrap();
+
+        let real_bin = slot.join("zig-x86_64-linux-0.16.0/zig");
+        std::fs::write(&real_bin, b"binary-bytes").unwrap();
+
+        let extracted = vec![dir_named_zig, real_bin.clone()];
+        let target = Target {
+            os: "linux".into(),
+            arch: "amd64".into(),
+        };
+        let found = Zig.locate_exe(&extracted, slot, "0.16.0", &target).unwrap();
+        assert_eq!(found, real_bin);
     }
 }
