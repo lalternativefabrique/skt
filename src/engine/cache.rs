@@ -32,11 +32,16 @@ impl Slot {
 
     /// Read the cached binary path if this slot is warm (marker present and
     /// the recorded binary still exists). Returns None on a cold slot.
+    ///
+    /// The marker must name a FILE: a pre-#1034 locate_exe could record a
+    /// directory (zig 0.16.0 ships lib/std/zig/), and an `exists()` check
+    /// keeps such a slot warm forever, so the corrected locate_exe never runs
+    /// and upgrading skt cannot repair the cache on its own.
     pub fn cached_bin(&self) -> Option<PathBuf> {
         let marker = self.marker_path();
         let content = fs::read_to_string(&marker).ok()?;
         let bin = PathBuf::from(content.trim());
-        if bin.exists() {
+        if bin.is_file() {
             Some(bin)
         } else {
             None
@@ -99,6 +104,19 @@ mod tests {
         let slot = Slot::new(tmp.path(), "go", "1.25.5", "linux", "amd64");
         slot.prepare().unwrap();
         slot.write_marker(Path::new("/does/not/exist/go")).unwrap();
+        assert!(slot.cached_bin().is_none());
+    }
+
+    #[test]
+    fn marker_pointing_at_directory_is_cold() {
+        let tmp = tempfile::tempdir().unwrap();
+        let slot = Slot::new(tmp.path(), "zig", "0.16.0", "linux", "amd64");
+        slot.prepare().unwrap();
+        // zig 0.16.0 ships lib/std/zig/ next to the real binary; a marker
+        // recording that directory must not count as a warm slot.
+        let dir = slot.dir().join("zig-x86_64-linux-0.16.0/lib/std/zig");
+        fs::create_dir_all(&dir).unwrap();
+        slot.write_marker(&dir).unwrap();
         assert!(slot.cached_bin().is_none());
     }
 
