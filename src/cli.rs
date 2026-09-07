@@ -41,6 +41,11 @@ enum Command {
         /// Cache root (default: $XDG_CACHE_HOME/skt or ~/.cache/skt).
         #[arg(long)]
         cache_dir: Option<PathBuf>,
+        /// Go build tags for tools compiled with `go install`, comma-separated
+        /// (e.g. postgres). Part of the cache key: a tagged build never shares
+        /// a slot with an untagged one.
+        #[arg(long)]
+        tags: Option<String>,
         /// Emit machine-readable JSON on stdout.
         #[arg(long)]
         json: bool,
@@ -116,9 +121,10 @@ impl Cli {
             Command::Install {
                 spec,
                 cache_dir,
+                tags,
                 json,
             } => {
-                let report = run_install(&spec, cache_dir, &target)?;
+                let report = run_install(&spec, cache_dir, &target, tags.as_deref().unwrap_or(""))?;
                 if json {
                     println!("{}", report.to_json());
                 } else {
@@ -138,7 +144,7 @@ impl Cli {
                 cache_dir,
                 json,
             } => {
-                let report = run_install(&spec, cache_dir, &target)?;
+                let report = run_install(&spec, cache_dir, &target, "")?;
                 if json {
                     println!("{}", report.to_json());
                 } else {
@@ -192,7 +198,7 @@ impl Cli {
                 if command.is_empty() {
                     bail!("no command to run: pass it after `--`, e.g. skt exec go@1.25.5 -- go version");
                 }
-                let report = run_install(&spec, cache_dir, &target)?;
+                let report = run_install(&spec, cache_dir, &target, "")?;
                 let bin_dir = Path::new(&report.bin_dir);
                 let code = run_exec(bin_dir, &command)
                     .with_context(|| format!("exec {}", command.join(" ")))?;
@@ -215,10 +221,11 @@ fn run_install(
     spec: &str,
     cache_dir: Option<PathBuf>,
     target: &Target,
+    tags: &str,
 ) -> Result<crate::engine::reporter::InstallReport> {
     let (tool, version) = parse_spec(spec).map_err(anyhow::Error::msg)?;
     let cache_root = resolve_cache_dir(cache_dir)?;
-    backends::install(&tool, &version, target, &cache_root)
+    backends::install_tagged(&tool, &version, target, &cache_root, tags)
         .with_context(|| format!("install {spec}"))
 }
 

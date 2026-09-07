@@ -63,6 +63,7 @@ pub trait Backend {
         _target: &Target,
         _slot_dir: &Path,
         _cache_root: &Path,
+        _tags: &str,
     ) -> Option<Result<PathBuf, EngineError>> {
         None
     }
@@ -140,9 +141,45 @@ pub fn install(
     target: &Target,
     cache_root: &Path,
 ) -> Result<InstallReport, EngineError> {
+    install_tagged(name, requested, target, cache_root, "")
+}
+
+/// The cache slot's version segment. Without tags it is the resolved version
+/// alone, so existing slots stay warm; with them it gains a suffix, which is
+/// what keeps `migrate` built with postgres from being served to a caller
+/// that asked for a plain one. Non-alphanumerics collapse to `-` because the
+/// segment becomes a directory name.
+fn slot_version(resolved: &str, tags: &str) -> String {
+    if tags.is_empty() {
+        return resolved.to_string();
+    }
+    let safe: String = tags
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    format!("{resolved}+tags-{safe}")
+}
+
+/// `install`, with build tags for the backends that compile rather than
+/// download. The tags are part of the cache key: a tool built with them is a
+/// different binary from one built without, and sharing a slot would serve
+/// whichever was installed first.
+pub fn install_tagged(
+    name: &str,
+    requested: &str,
+    target: &Target,
+    cache_root: &Path,
+    tags: &str,
+) -> Result<InstallReport, EngineError> {
     let backend = lookup(name)?;
     let resolved = backend.resolve_version(requested, target)?;
-    let slot = Slot::new(cache_root, name, &resolved, &target.os, &target.arch);
+    let slot = Slot::new(
+        cache_root,
+        name,
+        &slot_version(&resolved, tags),
+        &target.os,
+        &target.arch,
+    );
 
     if let Some(bin) = slot.cached_bin() {
         return Ok(InstallReport::new(name, requested, &resolved, &bin, true));
@@ -150,7 +187,7 @@ pub fn install(
 
     // A backend that doesn't fetch an archive (go-install) owns the whole
     // install; the engine still writes the marker for warm-cache reuse.
-    if let Some(result) = backend.custom_install(&resolved, target, slot.dir(), cache_root) {
+    if let Some(result) = backend.custom_install(&resolved, target, slot.dir(), cache_root, tags) {
         let bin = result?;
         slot.write_marker(&bin)?;
         return Ok(InstallReport::new(name, requested, &resolved, &bin, false));
@@ -178,4 +215,33 @@ pub fn install(
     slot.write_marker(&bin)?;
 
     Ok(InstallReport::new(name, requested, &resolved, &bin, false))
+}
+
+#[cfg(test)]
+mod slot_version_tests {
+    use super::slot_version;
+
+    #[test]
+    fn an_untagged_slot_keeps_the_bare_version() {
+        assert_eq!(slot_version("4.19.1", ""), "4.19.1");
+    }
+
+    /// Two tag sets must not share a slot: whichever installed first would be
+    /// served to both.
+    #[test]
+    fn tags_separate_slots() {
+        let a = slot_version("4.19.1", "postgres");
+        let b = slot_version("4.19.1", "mysql");
+        assert_ne!(a, b);
+        assert_ne!(a, slot_version("4.19.1", ""));
+    }
+
+    /// The segment becomes a directory name, so a comma-separated list must
+    /// not smuggle a separator into the path.
+    #[test]
+    fn tag_list_is_path_safe() {
+        let v = slot_version("4.19.1", "postgres,mysql");
+        assert!(!v.contains(','));
+        assert!(!v.contains('/'));
+    }
 }

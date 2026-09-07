@@ -97,6 +97,7 @@ impl Backend for Pnpm {
         target: &Target,
         slot_dir: &Path,
         cache_root: &Path,
+        _tags: &str,
     ) -> Option<Result<PathBuf, EngineError>> {
         Some(install_via_corepack(resolved, target, slot_dir, cache_root))
     }

@@ -48,11 +48,12 @@ const GO_VERSION: &str = "1.26.3";
 /// `migrate`'s module carries a `/v4` major-version path element, but the
 /// LAST segment is `cmd/migrate`'s `migrate`, so `binary_name()` (last
 /// segment) yields `migrate` correctly — the `/v4` sits mid-path, never
-/// last. `go install .../v4/cmd/migrate@vX` is built WITHOUT DB driver build
-/// tags here (faithful to the repo pin, which carries none); the resulting
-/// binary still supports file:// sources and any driver compiled in by
-/// default. If a future pin needs `-tags 'postgres,...'`, that is a
-/// deliberate change to the pin + this table, not a silent default.
+/// last.
+///
+/// Build tags are not defaulted here: a caller that needs `migrate` with its
+/// postgres driver asks for it (`skt install migrate@4.19.1 --tags postgres`),
+/// and the tags become part of the cache key so the two variants never share
+/// a slot.
 const MODULES: &[(&str, &str)] = &[
     ("govulncheck", "golang.org/x/vuln/cmd/govulncheck"),
     ("oasdiff", "github.com/oasdiff/oasdiff"),
@@ -138,8 +139,9 @@ impl Backend for GoInstall {
         target: &Target,
         slot_dir: &Path,
         cache_root: &Path,
+        tags: &str,
     ) -> Option<Result<PathBuf, EngineError>> {
-        Some(self.run_go_install(resolved, target, slot_dir, cache_root))
+        Some(self.run_go_install(resolved, target, slot_dir, cache_root, tags))
     }
 }
 
@@ -150,6 +152,7 @@ impl GoInstall {
         target: &Target,
         slot_dir: &Path,
         cache_root: &Path,
+        tags: &str,
     ) -> Result<PathBuf, EngineError> {
         // Bootstrap (or reuse a cached) go toolchain under the same cache.
         let go_bin = ensure_go(cache_root, target)?;
@@ -166,7 +169,11 @@ impl GoInstall {
         let env = GoInstallEnv::new(slot_dir, &gopath, &gomodcache, go_root_bin);
 
         let mut cmd = Command::new(&go_bin);
-        cmd.arg("install").arg(&module_pin);
+        cmd.arg("install");
+        if !tags.is_empty() {
+            cmd.arg("-tags").arg(tags);
+        }
+        cmd.arg(&module_pin);
         env.apply(&mut cmd);
 
         let out = cmd
