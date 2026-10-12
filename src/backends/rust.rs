@@ -37,7 +37,8 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::backends::Backend;
-use crate::engine::{http, Artifact, EngineError, Target};
+use crate::engine::extract::Archive;
+use crate::engine::{checksum, http, Artifact, EngineError, Target};
 
 const DIST_BASE: &str = "https://static.rust-lang.org/dist";
 
@@ -49,20 +50,22 @@ impl Backend for Rust {
     }
 
     fn resolve_version(&self, requested: &str, target: &Target) -> Result<String, EngineError> {
-        let channel = normalize_channel(requested)?;
+        let pin = Pin::parse(requested)?;
+        let channel = normalize_channel(pin.channel)?;
         let triple = rust_triple(&target.os, &target.arch)?;
         let body = http::fetch_string(&channel_url(&channel))?;
         let manifest = Manifest::parse(&body)?;
-        // Validate the target is actually available in this channel.
         manifest.target(&triple)?;
-        Ok(manifest.version())
+        for extra in &pin.targets {
+            manifest.std_target(extra)?;
+        }
+        Ok(pin.with_version(&manifest.version()))
     }
 
-    fn artifact(&self, _resolved: &str, target: &Target) -> Result<Artifact, EngineError> {
-        // `resolved` here is the concrete x.y.z; re-read the per-version
-        // manifest so url+hash come from the same authoritative source.
+    fn artifact(&self, resolved: &str, target: &Target) -> Result<Artifact, EngineError> {
+        let version = Pin::parse(resolved)?.channel;
         let triple = rust_triple(&target.os, &target.arch)?;
-        let body = http::fetch_string(&channel_url(_resolved))?;
+        let body = http::fetch_string(&channel_url(version))?;
         let manifest = Manifest::parse(&body)?;
         let t = manifest.target(&triple)?;
         let filename = filename_from_url(&t.url).ok_or_else(|| {
@@ -83,8 +86,9 @@ impl Backend for Rust {
         _extracted: &[PathBuf],
         slot_dir: &Path,
     ) -> Result<(), EngineError> {
+        let pin = Pin::parse(resolved)?;
         let triple = rust_triple(&target.os, &target.arch)?;
-        let root = slot_dir.join(format!("rust-{resolved}-{triple}"));
+        let root = slot_dir.join(format!("rust-{}-{triple}", pin.channel));
         let bin = slot_dir.join("bin");
         std::fs::create_dir_all(&bin).map_err(EngineError::Io)?;
 
@@ -98,7 +102,14 @@ impl Backend for Rust {
         }
 
         // std ships as a separate component; graft its rlibs into rustc's sysroot.
-        link_std_into_sysroot(&root, &triple)?;
+        link_std_into_sysroot(&root, &root, &triple)?;
+
+        if !pin.targets.is_empty() {
+            let manifest = Manifest::parse(&http::fetch_string(&channel_url(pin.channel))?)?;
+            for extra in &pin.targets {
+                install_std(&manifest.std_target(extra)?.clone(), &root, slot_dir, extra)?;
+            }
+        }
         Ok(())
     }
 
@@ -124,8 +135,8 @@ impl Backend for Rust {
 /// Point rustc's sysroot at the std component's rlibs. rustc looks under
 /// `rustc/lib/rustlib/<triple>/lib`, but std unpacks into the sibling
 /// `rust-std-<triple>` component — symlink that lib dir into the sysroot.
-fn link_std_into_sysroot(root: &Path, triple: &str) -> Result<(), EngineError> {
-    let std_lib = root
+fn link_std_into_sysroot(root: &Path, std_root: &Path, triple: &str) -> Result<(), EngineError> {
+    let std_lib = std_root
         .join(format!("rust-std-{triple}"))
         .join("lib")
         .join("rustlib")
@@ -137,17 +148,81 @@ fn link_std_into_sysroot(root: &Path, triple: &str) -> Result<(), EngineError> {
             std_lib.display()
         )));
     }
-    let target_dir = root
-        .join("rustc")
-        .join("lib")
-        .join("rustlib")
-        .join(triple);
+    let target_dir = root.join("rustc").join("lib").join("rustlib").join(triple);
     std::fs::create_dir_all(&target_dir).map_err(EngineError::Io)?;
     let link = target_dir.join("lib");
     if link.exists() {
         return Ok(());
     }
     symlink(&std_lib, &link)
+}
+
+/// Download a cross-compilation `rust-std-<triple>` component and graft it
+/// into the host toolchain's sysroot, which is what `rustup target add` does.
+fn install_std(
+    entry: &TargetEntry,
+    root: &Path,
+    slot_dir: &Path,
+    triple: &str,
+) -> Result<(), EngineError> {
+    let filename = filename_from_url(&entry.url).ok_or_else(|| {
+        EngineError::Resolve(format!(
+            "rust-std manifest url has no filename: {}",
+            entry.url
+        ))
+    })?;
+    let tmp = tempfile::Builder::new()
+        .prefix("skt-")
+        .suffix(".download")
+        .tempfile()
+        .map_err(EngineError::Io)?;
+    let actual = checksum::copy_hashed(http::fetch_reader(&entry.url)?, tmp.as_file())?;
+    checksum::verify(&entry.hash, &actual)?;
+    Archive::from_filename(&filename)?.extract(tmp.path(), slot_dir, &filename)?;
+    let std_root = slot_dir.join(
+        filename
+            .trim_end_matches(".tar.gz")
+            .trim_end_matches(".tar.xz"),
+    );
+    link_std_into_sysroot(root, &std_root, triple)
+}
+
+/// A rust pin with optional extra std targets: `1.96.0+wasm32-unknown-unknown`.
+/// The targets ride in the version so they reach the cache key and every
+/// caller (runner image, dev stack, pipeline tools) without new plumbing.
+#[derive(Debug, PartialEq)]
+struct Pin<'a> {
+    channel: &'a str,
+    targets: Vec<&'a str>,
+}
+
+impl<'a> Pin<'a> {
+    fn parse(requested: &'a str) -> Result<Self, EngineError> {
+        let mut parts = requested.trim().split('+');
+        let channel = parts.next().unwrap_or_default();
+        let mut targets: Vec<&str> = parts.collect();
+        for t in &targets {
+            let valid = !t.is_empty()
+                && t.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_'
+                });
+            if !valid {
+                return Err(EngineError::Resolve(format!(
+                    "rust: invalid target \"{t}\" in \"{requested}\""
+                )));
+            }
+        }
+        targets.sort_unstable();
+        targets.dedup();
+        Ok(Pin { channel, targets })
+    }
+
+    fn with_version(&self, version: &str) -> String {
+        std::iter::once(version)
+            .chain(self.targets.iter().copied())
+            .collect::<Vec<_>>()
+            .join("+")
+    }
 }
 
 /// Create `bin/<name>` as a symlink to `target`, replacing any stale link.
@@ -236,6 +311,14 @@ struct Manifest {
 #[derive(Debug, Deserialize)]
 struct Pkg {
     rust: RustPkg,
+    #[serde(rename = "rust-std", default)]
+    rust_std: Option<StdPkg>,
+}
+
+#[derive(Debug, Deserialize)]
+struct StdPkg {
+    #[serde(default)]
+    target: std::collections::HashMap<String, TargetEntry>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -281,6 +364,23 @@ impl Manifest {
             ))),
             None => Err(EngineError::UnsupportedPlatform(format!(
                 "rust channel manifest lists no target {triple}"
+            ))),
+        }
+    }
+}
+
+impl Manifest {
+    /// The `rust-std` component for a cross-compilation triple.
+    fn std_target(&self, triple: &str) -> Result<&TargetEntry, EngineError> {
+        match self
+            .pkg
+            .rust_std
+            .as_ref()
+            .and_then(|p| p.target.get(triple))
+        {
+            Some(t) if t.available && !t.url.is_empty() => Ok(t),
+            _ => Err(EngineError::UnsupportedPlatform(format!(
+                "rust channel has no rust-std for target {triple}"
             ))),
         }
     }
@@ -402,6 +502,53 @@ mod tests {
 
         let again = backends::install("rust", "stable", &target, tmp.path()).unwrap();
         assert!(again.cached);
+    }
+
+    #[test]
+    fn pin_splits_extra_targets() {
+        let p = Pin::parse(
+            "1.96.0+wasm32-unknown-unknown+aarch64-linux-android+wasm32-unknown-unknown",
+        )
+        .unwrap();
+        assert_eq!(p.channel, "1.96.0");
+        assert_eq!(
+            p.targets,
+            vec!["aarch64-linux-android", "wasm32-unknown-unknown"]
+        );
+        assert_eq!(
+            p.with_version("1.96.0"),
+            "1.96.0+aarch64-linux-android+wasm32-unknown-unknown"
+        );
+        assert_eq!(
+            Pin::parse("stable").unwrap().with_version("1.96.0"),
+            "1.96.0"
+        );
+        assert!(Pin::parse("1.96.0+").is_err());
+        assert!(Pin::parse("1.96.0+../x").is_err());
+    }
+
+    #[test]
+    fn manifest_resolves_std_target() {
+        let m = Manifest::parse(MANIFEST).unwrap();
+        let t = m.std_target("wasm32-unknown-unknown").unwrap();
+        assert!(t
+            .url
+            .ends_with("rust-std-1.96.0-wasm32-unknown-unknown.tar.gz"));
+        assert!(m.std_target("riscv64-unknown-linux-gnu").is_err());
+    }
+
+    #[test]
+    #[ignore]
+    fn install_rust_with_wasm_target_over_network() {
+        let target = Target::host().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let report =
+            backends::install("rust", "stable+wasm32-unknown-unknown", &target, tmp.path())
+                .unwrap();
+        let rustc = std::path::Path::new(&report.bin).canonicalize().unwrap();
+        let sysroot = rustc.parent().unwrap().parent().unwrap();
+        let wasm_lib = sysroot.join("lib/rustlib/wasm32-unknown-unknown/lib");
+        assert!(wasm_lib.exists(), "missing {}", wasm_lib.display());
     }
 
     use crate::backends;
