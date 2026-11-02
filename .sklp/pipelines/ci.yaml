@@ -1,0 +1,20 @@
+version: 1
+kind: pipeline
+name: ci
+
+# 1.90: a transitive dependency (clap) needs edition2024; Cargo.toml's
+# rust-version is the declared minimum, not the build.
+tools:
+  rust: "1.90.0"
+
+on:
+  branches: ['**', '!main']
+
+steps:
+  - name: test
+    tools: [rust]
+    run: cargo test --locked --all-targets
+
+  - name: build
+    tools: [rust]
+    run: cargo build --locked --release

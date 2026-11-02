@@ -1,0 +1,9 @@
+runner:
+  toolchain:
+    rust: "1.90.0"
+
+  packages:
+    - git
+    - ca-certificates
+    - gcc
+    - libc6-dev

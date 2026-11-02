@@ -1,0 +1,43 @@
+version: 1
+kind: pipeline
+name: release
+
+# Started by name on a tagged main: `git tag -a vX.Y.Z && sklp run release`.
+# Builds the linux/amd64 binary and publishes it as the GitHub release of
+# that tag. The dist bucket gets skt from sklp's own release, which pins
+# this repository's version.
+tools:
+  rust: "1.90.0"
+
+on:
+  branches: [main]
+  clean_tree: true
+
+secrets:
+  - GITHUB_TOKEN
+
+steps:
+  - name: release
+    tools: [rust]
+    secrets:
+      - GITHUB_TOKEN
+    run: |
+      set -euo pipefail
+      tag="$(git describe --exact-match --tags HEAD 2>/dev/null || true)"
+      case "$tag" in
+        v[0-9]*) ;;
+        *) echo "release: HEAD carries no v* tag; tag it first" >&2; exit 1 ;;
+      esac
+      crate="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+      [ "v$crate" = "$tag" ] || { echo "release: Cargo.toml says $crate, tag says $tag" >&2; exit 1; }
+      cargo build --locked --release --target x86_64-unknown-linux-gnu
+      mkdir -p dist
+      cp target/x86_64-unknown-linux-gnu/release/skt dist/skt-linux-amd64
+      (cd dist && sha256sum skt-linux-amd64 > SHA256SUMS)
+      previous="$(git describe --tags --abbrev=0 "$tag^" 2>/dev/null || true)"
+      { echo "## Changes"; echo; git log --format='- %s' ${previous:+$previous..}$tag; } > dist/NOTES.md
+      if ! command -v gh >/dev/null; then
+        curl -fsSL https://github.com/cli/cli/releases/download/v2.86.0/gh_2.86.0_linux_amd64.tar.gz | tar -xz -C /tmp
+        export PATH="/tmp/gh_2.86.0_linux_amd64/bin:$PATH"
+      fi
+      gh release create "$tag" --verify-tag --title "skt $tag" --notes-file dist/NOTES.md dist/skt-linux-amd64 dist/SHA256SUMS
