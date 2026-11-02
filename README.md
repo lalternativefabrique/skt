@@ -3,10 +3,8 @@
 A standalone Rust toolchain/version manager: given `<tool>@<version>` and a
 target platform, it resolves the version, downloads the artifact, verifies its
 sha256, extracts it into a content cache, and reports the resulting binary path
-as machine-readable JSON. It is the version manager that replaces the `mise`
-fallback in `sklp` (see `docs/DESIGN-skt-toolchain-manager.md`).
-
-This crate lives in the otherwise-Go skalpai monorepo and touches no Go code.
+as machine-readable JSON. It is the version manager behind `sklp`, which
+bakes it into its runner images so a toolchain installs without a Rust build.
 
 ## Step 1 scope
 
