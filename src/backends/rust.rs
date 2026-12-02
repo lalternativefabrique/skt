@@ -42,6 +42,18 @@ use crate::engine::{checksum, http, Artifact, EngineError, Target};
 
 const DIST_BASE: &str = "https://static.rust-lang.org/dist";
 
+/// rustup's `minimal` profile plus the two tools every CI step runs. The
+/// combined `rust-*` installer also carries docs, llvm-tools and
+/// rust-analyzer: ~900 MB that no build reads. `rustc` is the engine's
+/// artifact; `post_extract` fetches the rest.
+const HOST_COMPONENTS: [&str; 5] = [
+    "rustc",
+    "cargo",
+    "rust-std",
+    "clippy-preview",
+    "rustfmt-preview",
+];
+
 pub struct Rust;
 
 impl Backend for Rust {
@@ -55,11 +67,13 @@ impl Backend for Rust {
         let triple = rust_triple(&target.os, &target.arch)?;
         let body = http::fetch_string(&channel_url(&channel))?;
         let manifest = Manifest::parse(&body)?;
-        manifest.target(&triple)?;
-        for extra in &pin.targets {
-            manifest.std_target(extra)?;
+        for pkg in HOST_COMPONENTS {
+            manifest.component(pkg, &triple)?;
         }
-        Ok(pin.with_version(&manifest.version()))
+        for extra in &pin.targets {
+            manifest.component("rust-std", extra)?;
+        }
+        Ok(pin.with_version(&manifest.version()?))
     }
 
     fn artifact(&self, resolved: &str, target: &Target) -> Result<Artifact, EngineError> {
@@ -67,18 +81,17 @@ impl Backend for Rust {
         let triple = rust_triple(&target.os, &target.arch)?;
         let body = http::fetch_string(&channel_url(version))?;
         let manifest = Manifest::parse(&body)?;
-        let t = manifest.target(&triple)?;
-        let filename = filename_from_url(&t.url).ok_or_else(|| {
-            EngineError::Resolve(format!("rust manifest url has no filename: {}", t.url))
-        })?;
+        let t = manifest.component("rustc", &triple)?;
         Ok(Artifact {
-            url: t.url.clone(),
-            sha256: t.hash.clone(),
-            filename,
+            url: t.download_url().to_string(),
+            sha256: t.download_hash().to_string(),
+            filename: t.filename()?,
         })
     }
 
-    /// Assemble a unified `<slot>/bin/` from the extracted installer tree.
+    /// Fetch the remaining components and assemble them into the same
+    /// `rust-<ver>-<triple>/<component>/` tree the combined installer
+    /// unpacks to, so callers that reach into it keep working.
     fn post_extract(
         &self,
         resolved: &str,
@@ -89,26 +102,30 @@ impl Backend for Rust {
         let pin = Pin::parse(resolved)?;
         let triple = rust_triple(&target.os, &target.arch)?;
         let root = slot_dir.join(format!("rust-{}-{triple}", pin.channel));
+        std::fs::create_dir_all(&root).map_err(EngineError::Io)?;
+
+        let manifest = Manifest::parse(&http::fetch_string(&channel_url(pin.channel))?)?;
+        let rustc = manifest.component("rustc", &triple)?;
+        merge_component(&slot_dir.join(archive_stem(&rustc.filename()?)), &root)?;
+        for pkg in &HOST_COMPONENTS[1..] {
+            install_component(manifest.component(pkg, &triple)?, slot_dir, &root)?;
+        }
+        for extra in &pin.targets {
+            install_component(manifest.component("rust-std", extra)?, slot_dir, &root)?;
+        }
+
         let bin = slot_dir.join("bin");
         std::fs::create_dir_all(&bin).map_err(EngineError::Io)?;
-
         link_into(&bin, &root.join("cargo").join("bin").join("cargo"), "cargo")?;
         link_into(&bin, &root.join("rustc").join("bin").join("rustc"), "rustc")?;
-        // rustdoc ships under rustc/bin; symlink it too (best-effort: a
-        // channel that lacks it is not a hard failure).
         let rustdoc = root.join("rustc").join("bin").join("rustdoc");
         if rustdoc.exists() {
             link_into(&bin, &rustdoc, "rustdoc")?;
         }
 
-        // std ships as a separate component; graft its rlibs into rustc's sysroot.
-        link_std_into_sysroot(&root, &root, &triple)?;
-
-        if !pin.targets.is_empty() {
-            let manifest = Manifest::parse(&http::fetch_string(&channel_url(pin.channel))?)?;
-            for extra in &pin.targets {
-                install_std(&manifest.std_target(extra)?.clone(), &root, slot_dir, extra)?;
-            }
+        link_std_into_sysroot(&root, &triple)?;
+        for extra in &pin.targets {
+            link_std_into_sysroot(&root, extra)?;
         }
         Ok(())
     }
@@ -132,11 +149,11 @@ impl Backend for Rust {
     }
 }
 
-/// Point rustc's sysroot at the std component's rlibs. rustc looks under
+/// Point rustc's sysroot at a std component's rlibs. rustc looks under
 /// `rustc/lib/rustlib/<triple>/lib`, but std unpacks into the sibling
 /// `rust-std-<triple>` component — symlink that lib dir into the sysroot.
-fn link_std_into_sysroot(root: &Path, std_root: &Path, triple: &str) -> Result<(), EngineError> {
-    let std_lib = std_root
+fn link_std_into_sysroot(root: &Path, triple: &str) -> Result<(), EngineError> {
+    let std_lib = root
         .join(format!("rust-std-{triple}"))
         .join("lib")
         .join("rustlib")
@@ -157,34 +174,45 @@ fn link_std_into_sysroot(root: &Path, std_root: &Path, triple: &str) -> Result<(
     symlink(&std_lib, &link)
 }
 
-/// Download a cross-compilation `rust-std-<triple>` component and graft it
-/// into the host toolchain's sysroot, which is what `rustup target add` does.
-fn install_std(
-    entry: &TargetEntry,
-    root: &Path,
-    slot_dir: &Path,
-    triple: &str,
-) -> Result<(), EngineError> {
-    let filename = filename_from_url(&entry.url).ok_or_else(|| {
-        EngineError::Resolve(format!(
-            "rust-std manifest url has no filename: {}",
-            entry.url
-        ))
-    })?;
+fn install_component(entry: &TargetEntry, slot_dir: &Path, root: &Path) -> Result<(), EngineError> {
+    let filename = entry.filename()?;
     let tmp = tempfile::Builder::new()
         .prefix("skt-")
         .suffix(".download")
         .tempfile()
         .map_err(EngineError::Io)?;
-    let actual = checksum::copy_hashed(http::fetch_reader(&entry.url)?, tmp.as_file())?;
-    checksum::verify(&entry.hash, &actual)?;
+    let actual = checksum::copy_hashed(http::fetch_reader(entry.download_url())?, tmp.as_file())?;
+    checksum::verify(entry.download_hash(), &actual)?;
     Archive::from_filename(&filename)?.extract(tmp.path(), slot_dir, &filename)?;
-    let std_root = slot_dir.join(
-        filename
-            .trim_end_matches(".tar.gz")
-            .trim_end_matches(".tar.xz"),
-    );
-    link_std_into_sysroot(root, &std_root, triple)
+    merge_component(&slot_dir.join(archive_stem(&filename)), root)
+}
+
+/// Move the component dirs an extracted `<pkg>-<ver>-<triple>/` installer
+/// lists in its `components` file under `root`, then drop the installer.
+fn merge_component(installer: &Path, root: &Path) -> Result<(), EngineError> {
+    let listing = std::fs::read_to_string(installer.join("components")).map_err(|e| {
+        EngineError::Locate(format!(
+            "rust: no components file in {}: {e}",
+            installer.display()
+        ))
+    })?;
+    for name in listing.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let safe = !name.contains('/') && !name.contains('\\') && name != "." && name != "..";
+        if !safe {
+            return Err(EngineError::Locate(format!(
+                "rust: invalid component name \"{name}\" in {}",
+                installer.display()
+            )));
+        }
+        std::fs::rename(installer.join(name), root.join(name)).map_err(EngineError::Io)?;
+    }
+    std::fs::remove_dir_all(installer).map_err(EngineError::Io)
+}
+
+fn archive_stem(filename: &str) -> &str {
+    filename
+        .trim_end_matches(".tar.gz")
+        .trim_end_matches(".tar.xz")
 }
 
 /// A rust pin with optional extra std targets: `1.96.0+wasm32-unknown-unknown`.
@@ -300,29 +328,17 @@ fn filename_from_url(url: &str) -> Option<String> {
         .map(|s| s.to_string())
 }
 
-/// The slice of a rust channel manifest skt needs: the rust package's
-/// version string and its per-target url+hash. Other `[pkg.*]` tables and
-/// the manifest's component lists are ignored.
+/// The slice of a rust channel manifest skt needs: each package's version
+/// string and its per-target download. The manifest's profiles and
+/// renames are ignored.
 #[derive(Debug, Deserialize)]
 struct Manifest {
-    pkg: Pkg,
+    pkg: std::collections::HashMap<String, Package>,
 }
 
 #[derive(Debug, Deserialize)]
-struct Pkg {
-    rust: RustPkg,
-    #[serde(rename = "rust-std", default)]
-    rust_std: Option<StdPkg>,
-}
-
-#[derive(Debug, Deserialize)]
-struct StdPkg {
+struct Package {
     #[serde(default)]
-    target: std::collections::HashMap<String, TargetEntry>,
-}
-
-#[derive(Debug, Deserialize)]
-struct RustPkg {
     version: String,
     #[serde(default)]
     target: std::collections::HashMap<String, TargetEntry>,
@@ -336,6 +352,41 @@ pub struct TargetEntry {
     pub url: String,
     #[serde(default)]
     pub hash: String,
+    #[serde(default)]
+    pub xz_url: String,
+    #[serde(default)]
+    pub xz_hash: String,
+}
+
+impl TargetEntry {
+    fn uses_xz(&self) -> bool {
+        !self.xz_url.is_empty() && !self.xz_hash.is_empty()
+    }
+
+    fn download_url(&self) -> &str {
+        if self.uses_xz() {
+            &self.xz_url
+        } else {
+            &self.url
+        }
+    }
+
+    fn download_hash(&self) -> &str {
+        if self.uses_xz() {
+            &self.xz_hash
+        } else {
+            &self.hash
+        }
+    }
+
+    fn filename(&self) -> Result<String, EngineError> {
+        filename_from_url(self.download_url()).ok_or_else(|| {
+            EngineError::Resolve(format!(
+                "rust manifest url has no filename: {}",
+                self.download_url()
+            ))
+        })
+    }
 }
 
 impl Manifest {
@@ -343,44 +394,30 @@ impl Manifest {
         toml::from_str(body).map_err(|e| EngineError::Resolve(format!("rust manifest parse: {e}")))
     }
 
-    /// The concrete `x.y.z`, stripping the trailing `(hash date)` detail
-    /// from the manifest's `version` string.
-    pub fn version(&self) -> String {
-        self.pkg
-            .rust
-            .version
+    /// rustc's concrete `x.y.z`, without the trailing `(hash date)`.
+    pub fn version(&self) -> Result<String, EngineError> {
+        let version = self
+            .pkg
+            .get("rustc")
+            .map(|p| p.version.as_str())
+            .unwrap_or_default();
+        version
             .split_whitespace()
             .next()
-            .unwrap_or(&self.pkg.rust.version)
-            .to_string()
+            .map(str::to_string)
+            .ok_or_else(|| EngineError::Resolve("rust manifest has no rustc version".into()))
     }
 
-    /// The target entry for `triple`, erroring if absent or unavailable.
-    fn target(&self, triple: &str) -> Result<&TargetEntry, EngineError> {
-        match self.pkg.rust.target.get(triple) {
-            Some(t) if t.available && !t.url.is_empty() => Ok(t),
+    /// The download of package `pkg` for `triple`, erroring if absent or
+    /// unavailable.
+    fn component(&self, pkg: &str, triple: &str) -> Result<&TargetEntry, EngineError> {
+        match self.pkg.get(pkg).and_then(|p| p.target.get(triple)) {
+            Some(t) if t.available && !t.download_url().is_empty() => Ok(t),
             Some(_) => Err(EngineError::UnsupportedPlatform(format!(
-                "rust channel has no available build for {triple}"
+                "rust channel has no available {pkg} for {triple}"
             ))),
             None => Err(EngineError::UnsupportedPlatform(format!(
-                "rust channel manifest lists no target {triple}"
-            ))),
-        }
-    }
-}
-
-impl Manifest {
-    /// The `rust-std` component for a cross-compilation triple.
-    fn std_target(&self, triple: &str) -> Result<&TargetEntry, EngineError> {
-        match self
-            .pkg
-            .rust_std
-            .as_ref()
-            .and_then(|p| p.target.get(triple))
-        {
-            Some(t) if t.available && !t.url.is_empty() => Ok(t),
-            _ => Err(EngineError::UnsupportedPlatform(format!(
-                "rust channel has no rust-std for target {triple}"
+                "rust channel manifest lists no {pkg} for {triple}"
             ))),
         }
     }
@@ -446,32 +483,109 @@ mod tests {
     }
 
     #[test]
-    fn manifest_resolves_version_and_target() {
+    fn manifest_resolves_version_from_rustc() {
         let m = Manifest::parse(MANIFEST).unwrap();
-        assert_eq!(m.version(), "1.96.0");
-        let t = m.target("x86_64-unknown-linux-gnu").unwrap();
+        assert_eq!(m.version().unwrap(), "1.96.0");
+    }
+
+    #[test]
+    fn component_prefers_xz_download() {
+        let m = Manifest::parse(MANIFEST).unwrap();
+        let t = m.component("rustc", "x86_64-unknown-linux-gnu").unwrap();
         assert_eq!(
-            t.url,
-            "https://static.rust-lang.org/dist/2026-05-28/rust-1.96.0-x86_64-unknown-linux-gnu.tar.gz"
+            t.download_url(),
+            "https://static.rust-lang.org/dist/2026-05-28/rustc-1.96.0-x86_64-unknown-linux-gnu.tar.xz"
         );
         assert_eq!(
-            t.hash,
-            "b691a9e31b1e5498017be91155a1e7501eccf6437e7dc9ff1896e38aa1584dbf"
+            t.download_hash(),
+            "2222222222222222222222222222222222222222222222222222222222222222"
+        );
+        assert_eq!(
+            t.filename().unwrap(),
+            "rustc-1.96.0-x86_64-unknown-linux-gnu.tar.xz"
         );
     }
 
     #[test]
-    fn manifest_rejects_unavailable_target() {
+    fn component_falls_back_to_gz_without_xz() {
         let m = Manifest::parse(MANIFEST).unwrap();
-        // The fixture marks this triple available = false.
-        let err = m.target("aarch64-unknown-linux-gnu").unwrap_err();
+        let t = m.component("rustc", "aarch64-apple-darwin").unwrap();
+        assert!(t
+            .download_url()
+            .ends_with("rustc-1.96.0-aarch64-apple-darwin.tar.gz"));
+        assert_eq!(
+            t.download_hash(),
+            "3333333333333333333333333333333333333333333333333333333333333333"
+        );
+    }
+
+    #[test]
+    fn every_host_component_resolves() {
+        let m = Manifest::parse(MANIFEST).unwrap();
+        for pkg in HOST_COMPONENTS {
+            m.component(pkg, "x86_64-unknown-linux-gnu")
+                .unwrap_or_else(|e| panic!("{pkg}: {e}"));
+        }
+    }
+
+    #[test]
+    fn component_rejects_unavailable_target() {
+        let m = Manifest::parse(MANIFEST).unwrap();
+        let err = m
+            .component("rustc", "aarch64-unknown-linux-gnu")
+            .unwrap_err();
         assert!(matches!(err, EngineError::UnsupportedPlatform(_)));
     }
 
     #[test]
-    fn manifest_rejects_missing_target() {
+    fn component_rejects_missing_target_or_package() {
         let m = Manifest::parse(MANIFEST).unwrap();
-        assert!(m.target("riscv64-unknown-linux-gnu").is_err());
+        assert!(m.component("rustc", "riscv64-unknown-linux-gnu").is_err());
+        assert!(m
+            .component("rust-docs", "x86_64-unknown-linux-gnu")
+            .is_err());
+    }
+
+    fn fake_installer(slot: &Path, top: &str, components: &[&str]) -> PathBuf {
+        let dir = slot.join(top);
+        for c in components {
+            std::fs::create_dir_all(dir.join(c).join("bin")).unwrap();
+            std::fs::write(dir.join(c).join("bin").join("tool"), c).unwrap();
+        }
+        std::fs::write(dir.join("components"), components.join("\n") + "\n").unwrap();
+        std::fs::write(dir.join("install.sh"), "").unwrap();
+        dir
+    }
+
+    #[test]
+    fn merge_component_moves_listed_dirs_and_drops_installer() {
+        let slot = tempfile::tempdir().unwrap();
+        let root = slot.path().join("rust-1.96.0-x86_64-unknown-linux-gnu");
+        std::fs::create_dir_all(&root).unwrap();
+        let installer = fake_installer(
+            slot.path(),
+            "clippy-1.96.0-x86_64-unknown-linux-gnu",
+            &["clippy-preview"],
+        );
+
+        merge_component(&installer, &root).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(root.join("clippy-preview/bin/tool")).unwrap(),
+            "clippy-preview"
+        );
+        assert!(!installer.exists());
+    }
+
+    #[test]
+    fn merge_component_rejects_a_name_escaping_the_root() {
+        let slot = tempfile::tempdir().unwrap();
+        let root = slot.path().join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        let installer = fake_installer(slot.path(), "evil", &["ok"]);
+        std::fs::write(installer.join("components"), "../escape\n").unwrap();
+
+        assert!(merge_component(&installer, &root).is_err());
     }
 
     #[test]
@@ -486,7 +600,7 @@ mod tests {
         assert_eq!(filename_from_url("https://x/").as_deref(), None);
     }
 
-    // Real resolve+download+extract from static.rust-lang.org (~600MB).
+    // Real resolve+download+extract from static.rust-lang.org (~110MB).
     // Run with: cargo test -- --ignored
     #[test]
     #[ignore]
@@ -499,6 +613,32 @@ mod tests {
         let cargo = std::path::Path::new(&report.bin_dir).join("cargo");
         assert!(cargo.exists(), "cargo missing in {}", report.bin_dir);
         assert!(!report.cached);
+
+        let rustc = std::path::Path::new(&report.bin).canonicalize().unwrap();
+        let root = rustc.ancestors().nth(3).unwrap();
+        for kept in ["rustc", "cargo", "clippy-preview", "rustfmt-preview"] {
+            assert!(
+                root.join(kept).is_dir(),
+                "{kept} missing in {}",
+                root.display()
+            );
+        }
+        for dropped in ["rust-docs", "llvm-tools-preview", "rust-analyzer-preview"] {
+            assert!(!root.join(dropped).exists(), "{dropped} installed");
+        }
+
+        let src = tmp.path().join("hello.rs");
+        std::fs::write(&src, "fn main() { println!(\"hello\"); }").unwrap();
+        let out = tmp.path().join("hello");
+        let status = std::process::Command::new(&report.bin)
+            .arg(&src)
+            .arg("-o")
+            .arg(&out)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let run = std::process::Command::new(&out).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "hello\n");
 
         let again = backends::install("rust", "stable", &target, tmp.path()).unwrap();
         assert!(again.cached);
@@ -528,13 +668,15 @@ mod tests {
     }
 
     #[test]
-    fn manifest_resolves_std_target() {
+    fn component_resolves_std_target() {
         let m = Manifest::parse(MANIFEST).unwrap();
-        let t = m.std_target("wasm32-unknown-unknown").unwrap();
+        let t = m.component("rust-std", "wasm32-unknown-unknown").unwrap();
         assert!(t
-            .url
+            .download_url()
             .ends_with("rust-std-1.96.0-wasm32-unknown-unknown.tar.gz"));
-        assert!(m.std_target("riscv64-unknown-linux-gnu").is_err());
+        assert!(m
+            .component("rust-std", "riscv64-unknown-linux-gnu")
+            .is_err());
     }
 
     #[test]
