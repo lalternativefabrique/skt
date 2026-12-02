@@ -1,0 +1,14 @@
+{
+  "plan_key": "6cfb3f871ee529bc49b838eb4d7c19ed4c37b2ddc6ec6800127bd60be268520d",
+  "created_at": "2026-12-02T11:47:32.146322147Z",
+  "steps": [
+    {
+      "name": "test",
+      "status": "failed"
+    },
+    {
+      "name": "build",
+      "status": "skipped"
+    }
+  ]
+}
