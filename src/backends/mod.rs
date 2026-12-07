@@ -82,6 +82,19 @@ pub trait Backend {
     ) -> Result<(), EngineError> {
         Ok(())
     }
+
+    /// Hook run on a warm-cache hit, before the cached binary is reported, for
+    /// a backend that writes a launcher of its own and must bring one written
+    /// by an older skt up to date. Default is a no-op.
+    fn refresh_cached(
+        &self,
+        _resolved: &str,
+        _target: &Target,
+        _slot_dir: &Path,
+        _cache_root: &Path,
+    ) -> Result<(), EngineError> {
+        Ok(())
+    }
 }
 
 /// Look up a backend by tool name. A native (bespoke Rust) backend wins
@@ -182,6 +195,7 @@ pub fn install_tagged(
     );
 
     if let Some(bin) = slot.cached_bin() {
+        backend.refresh_cached(&resolved, target, slot.dir(), cache_root)?;
         return Ok(InstallReport::new(name, requested, &resolved, &bin, true));
     }
 
