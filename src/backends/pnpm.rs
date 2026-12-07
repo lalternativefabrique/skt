@@ -12,13 +12,12 @@
 //! `corepack install -g pnpm@<resolved>` materializes the real pnpm package
 //! (its `dist/` + a `bin/pnpm.cjs` node entrypoint) under a skt-owned
 //! `COREPACK_HOME` inside the tool's cache slot — never the user's home. We
-//! then write a tiny shim `<slot>/bin/pnpm` that execs the CACHED node against
-//! that `pnpm.cjs`. Because both node and the pnpm package live under the skt
-//! cache and the shim references them by absolute path, `<slot>/bin/pnpm
-//! --version` runs with no host node, no PATH, and no user COREPACK_HOME
-//! (verified with `env -i`). corepack's own shims are deliberately NOT used:
-//! they re-exec corepack and assume node on PATH, which would not be
-//! self-contained.
+//! then write a tiny shim `<slot>/bin/pnpm` that runs that `pnpm.cjs` on the
+//! `node` first on PATH, so pnpm runs on the node the project pinned next to
+//! it (its engines check reads its own runtime). With no node on PATH the shim
+//! falls back to the CACHED node by absolute path, so `<slot>/bin/pnpm
+//! --version` still runs with no host node and no user COREPACK_HOME. corepack's
+//! own shims are deliberately NOT used: they re-exec corepack.
 //!
 //! ## Version resolution
 //!
@@ -101,6 +100,18 @@ impl Backend for Pnpm {
     ) -> Option<Result<PathBuf, EngineError>> {
         Some(install_via_corepack(resolved, target, slot_dir, cache_root))
     }
+
+    fn refresh_cached(
+        &self,
+        resolved: &str,
+        target: &Target,
+        slot_dir: &Path,
+        cache_root: &Path,
+    ) -> Result<(), EngineError> {
+        let (node_bin, _) = ensure_node(cache_root, target)?;
+        let entrypoint = pnpm_entrypoint(&slot_dir.join("corepack"), resolved)?;
+        write_shim(slot_dir, &node_bin, &entrypoint).map(|_| ())
+    }
 }
 
 /// Drive corepack to materialize pnpm@resolved under the slot, then write a
@@ -172,21 +183,28 @@ fn pnpm_entrypoint(corepack_home: &Path, resolved: &str) -> Result<PathBuf, Engi
     )))
 }
 
-/// Write `<slot>/bin/pnpm` as a shim that execs the cached node against the
-/// materialized `pnpm.cjs`, by absolute path, so it runs without any host
-/// node or PATH. Returns the shim path.
+/// Write `<slot>/bin/pnpm`, leaving an up-to-date one untouched. Returns the
+/// shim path.
 fn write_shim(slot_dir: &Path, node_bin: &Path, entrypoint: &Path) -> Result<PathBuf, EngineError> {
     let bin_dir = slot_dir.join("bin");
     std::fs::create_dir_all(&bin_dir).map_err(EngineError::Io)?;
     let shim = bin_dir.join("pnpm");
-    let script = format!(
-        "#!/bin/sh\nexec \"{}\" \"{}\" \"$@\"\n",
-        node_bin.display(),
-        entrypoint.display()
-    );
-    std::fs::write(&shim, script.as_bytes()).map_err(EngineError::Io)?;
+    let script = shim_script(node_bin, entrypoint);
+    if std::fs::read_to_string(&shim).ok().as_deref() != Some(script.as_str()) {
+        std::fs::write(&shim, script.as_bytes()).map_err(EngineError::Io)?;
+    }
     set_executable(&shim)?;
     Ok(shim)
+}
+
+fn shim_script(node_bin: &Path, entrypoint: &Path) -> String {
+    let cjs = entrypoint.display();
+    format!(
+        "#!/bin/sh\n\
+         if command -v node >/dev/null 2>&1; then exec node \"{cjs}\" \"$@\"; fi\n\
+         exec \"{}\" \"{cjs}\" \"$@\"\n",
+        node_bin.display()
+    )
 }
 
 #[cfg(unix)]
@@ -390,23 +408,99 @@ mod tests {
         assert!(Pnpm.resolve_version("  ", &target).is_err());
     }
 
+    #[cfg(unix)]
+    fn fake_node(dir: &Path, says: &str) -> PathBuf {
+        std::fs::create_dir_all(dir).unwrap();
+        let node = dir.join("node");
+        std::fs::write(&node, format!("#!/bin/sh\necho {says} \"$1\"\n")).unwrap();
+        set_executable(&node).unwrap();
+        node
+    }
+
+    #[cfg(unix)]
+    fn run_shim(shim: &Path, path: &Path) -> String {
+        let out = std::process::Command::new(shim)
+            .env_clear()
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "stderr={:?}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    #[cfg(unix)]
     #[test]
-    fn shim_script_is_self_contained_and_executable() {
+    fn shim_runs_pnpm_on_the_node_first_on_path() {
         let tmp = tempfile::tempdir().unwrap();
-        let node = Path::new("/cache/node/22.16.0/linux-amd64/node-v22.16.0-linux-x64/bin/node");
+        let pinned = fake_node(&tmp.path().join("pinned"), "pinned");
+        let project = tmp.path().join("project");
+        fake_node(&project, "project");
         let cjs = tmp.path().join("corepack/v1/pnpm/11.3.0/bin/pnpm.cjs");
-        let shim = write_shim(tmp.path(), node, &cjs).unwrap();
-        assert!(shim.ends_with("bin/pnpm"));
-        let body = std::fs::read_to_string(&shim).unwrap();
-        assert!(body.starts_with("#!/bin/sh"));
-        assert!(body.contains(&node.display().to_string()));
-        assert!(body.contains(&cjs.display().to_string()));
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&shim).unwrap().permissions().mode();
-            assert_eq!(mode & 0o111, 0o111, "shim must be executable");
-        }
+        let shim = write_shim(tmp.path(), &pinned, &cjs).unwrap();
+        assert_eq!(
+            run_shim(&shim, &project),
+            format!("project {}", cjs.display())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shim_falls_back_to_the_cached_node_with_none_on_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pinned = fake_node(&tmp.path().join("pinned"), "pinned");
+        let empty = tmp.path().join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        let cjs = tmp.path().join("corepack/v1/pnpm/11.3.0/bin/pnpm.cjs");
+        let shim = write_shim(tmp.path(), &pinned, &cjs).unwrap();
+        assert_eq!(run_shim(&shim, &empty), format!("pinned {}", cjs.display()));
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&shim).unwrap().permissions().mode();
+        assert_eq!(mode & 0o111, 0o111, "shim must be executable");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cache_hit_rewrites_a_shim_pinned_to_the_cached_node() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path();
+        let target = Target {
+            os: "linux".into(),
+            arch: "amd64".into(),
+        };
+        let node_slot = Slot::new(cache, "node", NODE_VERSION, &target.os, &target.arch);
+        let node = fake_node(&node_slot.dir().join("bin"), "pinned");
+        std::fs::write(node_slot.dir().join("bin/corepack"), b"").unwrap();
+        node_slot.write_marker(&node).unwrap();
+
+        let slot = Slot::new(cache, "pnpm", "11.3.0", &target.os, &target.arch);
+        let cjs = slot.dir().join("corepack/v1/pnpm/11.3.0/bin/pnpm.cjs");
+        std::fs::create_dir_all(cjs.parent().unwrap()).unwrap();
+        std::fs::write(&cjs, b"").unwrap();
+        let shim = slot.dir().join("bin/pnpm");
+        std::fs::create_dir_all(shim.parent().unwrap()).unwrap();
+        std::fs::write(
+            &shim,
+            format!(
+                "#!/bin/sh\nexec \"{}\" \"{}\" \"$@\"\n",
+                node.display(),
+                cjs.display()
+            ),
+        )
+        .unwrap();
+
+        Pnpm.refresh_cached("11.3.0", &target, slot.dir(), cache)
+            .unwrap();
+
+        let project = tmp.path().join("project");
+        fake_node(&project, "project");
+        assert_eq!(
+            run_shim(&shim, &project),
+            format!("project {}", cjs.display())
+        );
     }
 
     #[test]
