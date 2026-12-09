@@ -2,7 +2,7 @@
 name = "skt"
 version = "0.1.2"
 edition = "2021"
-rust-version = "1.81"
+rust-version = "1.89"
 description = "skalpai toolchain — standalone Rust toolchain/version manager"
 license = "MIT"
 

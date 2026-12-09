@@ -267,9 +267,21 @@ fn link_into(bin_dir: &Path, source: &Path, name: &str) -> Result<(), EngineErro
     symlink(source, &link)
 }
 
+/// Relative, so the tree still resolves once moved from staging into the slot.
 #[cfg(unix)]
 fn symlink(source: &Path, link: &Path) -> Result<(), EngineError> {
-    std::os::unix::fs::symlink(source, link).map_err(EngineError::Io)
+    let base = link.parent().unwrap_or(Path::new(""));
+    std::os::unix::fs::symlink(relative_to(source, base), link).map_err(EngineError::Io)
+}
+
+#[cfg(unix)]
+fn relative_to(path: &Path, base: &Path) -> PathBuf {
+    let path: Vec<_> = path.components().collect();
+    let base: Vec<_> = base.components().collect();
+    let common = path.iter().zip(&base).take_while(|(a, b)| a == b).count();
+    let mut rel: PathBuf = base[common..].iter().map(|_| "..").collect();
+    rel.extend(&path[common..]);
+    rel
 }
 
 #[cfg(not(unix))]
@@ -586,6 +598,40 @@ mod tests {
         std::fs::write(installer.join("components"), "../escape\n").unwrap();
 
         assert!(merge_component(&installer, &root).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn assembled_links_survive_a_move_of_the_slot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let staging = tmp.path().join(".linux-amd64.staging-x");
+        let root = staging.join("rust-1.96.0-x86_64-unknown-linux-gnu");
+        let rustc = root.join("rustc/bin/rustc");
+        std::fs::create_dir_all(rustc.parent().unwrap()).unwrap();
+        std::fs::write(&rustc, "rustc").unwrap();
+        let std_lib =
+            root.join("rust-std-wasm32-unknown-unknown/lib/rustlib/wasm32-unknown-unknown/lib");
+        std::fs::create_dir_all(&std_lib).unwrap();
+        std::fs::write(std_lib.join("libcore.rlib"), "core").unwrap();
+        let bin = staging.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+
+        link_into(&bin, &rustc, "rustc").unwrap();
+        link_std_into_sysroot(&root, "wasm32-unknown-unknown").unwrap();
+        let slot = tmp.path().join("linux-amd64");
+        std::fs::rename(&staging, &slot).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(slot.join("bin/rustc")).unwrap(),
+            "rustc"
+        );
+        let sysroot_lib = slot.join(
+            "rust-1.96.0-x86_64-unknown-linux-gnu/rustc/lib/rustlib/wasm32-unknown-unknown/lib",
+        );
+        assert_eq!(
+            std::fs::read_to_string(sysroot_lib.join("libcore.rlib")).unwrap(),
+            "core"
+        );
     }
 
     #[test]
