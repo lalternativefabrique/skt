@@ -5,6 +5,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use tempfile::TempDir;
+
 use crate::engine::EngineError;
 
 const MARKER: &str = ".skt-bin";
@@ -56,6 +58,103 @@ impl Slot {
     /// Write the marker recording `bin` as the resolved binary path.
     pub fn write_marker(&self, bin: &Path) -> Result<(), EngineError> {
         fs::write(self.marker_path(), bin.to_string_lossy().as_bytes()).map_err(EngineError::Io)
+    }
+
+    /// Take the slot's install lock, blocking while another skt process
+    /// installs the same slot. The kernel drops it if the holder dies.
+    pub fn lock(&self) -> Result<LockedSlot<'_>, EngineError> {
+        let parent = self.parent()?;
+        fs::create_dir_all(parent).map_err(EngineError::Io)?;
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(parent.join(format!(".{}.lock", self.platform())))
+            .map_err(EngineError::Io)?;
+        file.lock().map_err(EngineError::Io)?;
+        Ok(LockedSlot {
+            slot: self,
+            _lock: file,
+        })
+    }
+
+    fn parent(&self) -> Result<&Path, EngineError> {
+        self.dir.parent().ok_or_else(|| {
+            EngineError::Cache(format!("slot has no parent: {}", self.dir.display()))
+        })
+    }
+
+    fn platform(&self) -> String {
+        self.dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
+    fn staging_prefix(&self) -> String {
+        format!(".{}.staging-", self.platform())
+    }
+}
+
+/// A slot whose install lock this process holds. Installs go through it so
+/// the final directory only ever appears complete: the tree is built in a
+/// staging directory next to it and renamed into place.
+pub struct LockedSlot<'a> {
+    slot: &'a Slot,
+    _lock: fs::File,
+}
+
+impl LockedSlot<'_> {
+    pub fn cached_bin(&self) -> Option<PathBuf> {
+        self.slot.cached_bin()
+    }
+
+    /// A fresh, empty staging directory, removed on drop unless committed.
+    /// Clears what an interrupted install left behind first: its staging
+    /// directories, and a slot directory with no valid marker.
+    pub fn stage(&self) -> Result<TempDir, EngineError> {
+        let parent = self.slot.parent()?;
+        let prefix = self.slot.staging_prefix();
+        for entry in fs::read_dir(parent).map_err(EngineError::Io)? {
+            let entry = entry.map_err(EngineError::Io)?;
+            if entry.file_name().to_string_lossy().starts_with(&prefix) {
+                fs::remove_dir_all(entry.path()).map_err(EngineError::Io)?;
+            }
+        }
+        if self.slot.cached_bin().is_none() && self.slot.dir.symlink_metadata().is_ok() {
+            fs::remove_dir_all(&self.slot.dir).map_err(EngineError::Io)?;
+        }
+        tempfile::Builder::new()
+            .prefix(&prefix)
+            .tempdir_in(parent)
+            .map_err(EngineError::Io)
+    }
+
+    /// Move a staged install into the slot. `bin` is the binary's path inside
+    /// `staging`; the returned path is the same binary inside the slot.
+    pub fn commit(&self, staging: TempDir, bin: &Path) -> Result<PathBuf, EngineError> {
+        let rel = bin.strip_prefix(staging.path()).map_err(|_| {
+            EngineError::Locate(format!(
+                "{} is outside the install directory {}",
+                bin.display(),
+                staging.path().display()
+            ))
+        })?;
+        if !bin.is_file() {
+            return Err(EngineError::Locate(format!(
+                "{} is not a file",
+                bin.display()
+            )));
+        }
+        let final_bin = self.slot.dir.join(rel);
+        fs::write(
+            staging.path().join(MARKER),
+            final_bin.to_string_lossy().as_bytes(),
+        )
+        .map_err(EngineError::Io)?;
+        fs::rename(staging.path(), &self.slot.dir).map_err(EngineError::Io)?;
+        let _ = staging.keep();
+        Ok(final_bin)
     }
 }
 

@@ -85,7 +85,9 @@ pub trait Backend {
 
     /// Hook run on a warm-cache hit, before the cached binary is reported, for
     /// a backend that writes a launcher of its own and must bring one written
-    /// by an older skt up to date. Default is a no-op.
+    /// by an older skt up to date. Also run once a fresh install has moved
+    /// into the slot: installs are built in a staging directory, so a file
+    /// naming its own install path must be rewritten here. Default is a no-op.
     fn refresh_cached(
         &self,
         _resolved: &str,
@@ -146,8 +148,9 @@ pub fn resolve(name: &str, requested: &str, target: &Target) -> Result<ResolveRe
     })
 }
 
-/// Full install: resolve, warm-cache check, download+verify, extract,
-/// locate, write marker, report. Network is skipped on a warm cache.
+/// Full install: resolve, warm-cache check, then under the slot lock
+/// download+verify, extract and locate into a staging directory, renamed
+/// into the slot with its marker. Network is skipped on a warm cache.
 pub fn install(
     name: &str,
     requested: &str,
@@ -185,6 +188,17 @@ pub fn install_tagged(
     tags: &str,
 ) -> Result<InstallReport, EngineError> {
     let backend = lookup(name)?;
+    install_with(backend.as_ref(), name, requested, target, cache_root, tags)
+}
+
+fn install_with(
+    backend: &dyn Backend,
+    name: &str,
+    requested: &str,
+    target: &Target,
+    cache_root: &Path,
+    tags: &str,
+) -> Result<InstallReport, EngineError> {
     let resolved = backend.resolve_version(requested, target)?;
     let slot = Slot::new(
         cache_root,
@@ -199,15 +213,33 @@ pub fn install_tagged(
         return Ok(InstallReport::new(name, requested, &resolved, &bin, true));
     }
 
-    // A backend that doesn't fetch an archive (go-install) owns the whole
-    // install; the engine still writes the marker for warm-cache reuse.
-    if let Some(result) = backend.custom_install(&resolved, target, slot.dir(), cache_root, tags) {
-        let bin = result?;
-        slot.write_marker(&bin)?;
-        return Ok(InstallReport::new(name, requested, &resolved, &bin, false));
+    let locked = slot.lock()?;
+    if let Some(bin) = locked.cached_bin() {
+        backend.refresh_cached(&resolved, target, slot.dir(), cache_root)?;
+        return Ok(InstallReport::new(name, requested, &resolved, &bin, true));
     }
 
-    let artifact = backend.artifact(&resolved, target)?;
+    let staging = locked.stage()?;
+    let staged_bin = build(backend, &resolved, target, staging.path(), cache_root, tags)?;
+    let bin = locked.commit(staging, &staged_bin)?;
+    backend.refresh_cached(&resolved, target, slot.dir(), cache_root)?;
+    Ok(InstallReport::new(name, requested, &resolved, &bin, false))
+}
+
+/// Build the install into `dir` and return the binary's path inside it.
+fn build(
+    backend: &dyn Backend,
+    resolved: &str,
+    target: &Target,
+    dir: &Path,
+    cache_root: &Path,
+    tags: &str,
+) -> Result<PathBuf, EngineError> {
+    if let Some(result) = backend.custom_install(resolved, target, dir, cache_root, tags) {
+        return result;
+    }
+
+    let artifact = backend.artifact(resolved, target)?;
     let format = Archive::from_filename(&artifact.filename)?;
 
     let tmp = tempfile::Builder::new()
@@ -219,16 +251,12 @@ pub fn install_tagged(
     let actual = checksum::copy_hashed(reader, tmp.as_file())?;
     checksum::verify(&artifact.sha256, &actual)?;
 
-    slot.prepare()?;
     // For a raw (uncompressed) binary the download filename is the binary
     // name; container formats ignore the hint.
-    let extracted = format.extract(tmp.path(), slot.dir(), &artifact.filename)?;
+    let extracted = format.extract(tmp.path(), dir, &artifact.filename)?;
     // Multi-component installers (rust) assemble the extracted tree here.
-    backend.post_extract(&resolved, target, &extracted, slot.dir())?;
-    let bin = backend.locate_exe(&extracted, slot.dir(), &resolved, target)?;
-    slot.write_marker(&bin)?;
-
-    Ok(InstallReport::new(name, requested, &resolved, &bin, false))
+    backend.post_extract(resolved, target, &extracted, dir)?;
+    backend.locate_exe(&extracted, dir, resolved, target)
 }
 
 #[cfg(test)]
@@ -257,5 +285,273 @@ mod slot_version_tests {
         let v = slot_version("4.19.1", "postgres,mysql");
         assert!(!v.contains(','));
         assert!(!v.contains('/'));
+    }
+}
+
+#[cfg(test)]
+mod install_tests {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use sha2::{Digest, Sha256};
+
+    use super::{install_with, Backend};
+    use crate::engine::{Artifact, EngineError, Target};
+
+    const ARCHIVE: &str = "fake-1.0.0.tar.gz";
+
+    fn target() -> Target {
+        Target {
+            os: "linux".into(),
+            arch: "amd64".into(),
+        }
+    }
+
+    fn version_dir(cache: &Path) -> PathBuf {
+        cache.join("fake").join("1.0.0")
+    }
+
+    fn slot_dir(cache: &Path) -> PathBuf {
+        version_dir(cache).join("linux-amd64")
+    }
+
+    fn tarball() -> Vec<u8> {
+        let data = b"#!/bin/sh\n";
+        let mut header = tar::Header::new_gnu();
+        header.set_size(data.len() as u64);
+        header.set_mode(0o755);
+        header.set_cksum();
+        let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        let mut builder = tar::Builder::new(gz);
+        builder
+            .append_data(&mut header, "fake-1.0.0/comp/bin/fake", &data[..])
+            .unwrap();
+        builder.into_inner().unwrap().finish().unwrap()
+    }
+
+    fn serve(body: Vec<u8>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { continue };
+                let mut req = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => req.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = s.write_all(&body);
+            }
+        });
+        format!("http://{addr}/{ARCHIVE}")
+    }
+
+    /// Lays its archive out the way the rust backend does: post_extract moves
+    /// a component dir under a root, which fails on a leftover non-empty one.
+    struct ArchiveTool {
+        url: String,
+        sha256: String,
+        interrupt: AtomicBool,
+    }
+
+    impl ArchiveTool {
+        fn new() -> Self {
+            let body = tarball();
+            Self {
+                sha256: format!("{:x}", Sha256::digest(&body)),
+                url: serve(body),
+                interrupt: AtomicBool::new(false),
+            }
+        }
+    }
+
+    impl Backend for ArchiveTool {
+        fn name(&self) -> &str {
+            "fake"
+        }
+
+        fn resolve_version(&self, requested: &str, _: &Target) -> Result<String, EngineError> {
+            Ok(requested.to_string())
+        }
+
+        fn artifact(&self, _: &str, _: &Target) -> Result<Artifact, EngineError> {
+            Ok(Artifact {
+                url: self.url.clone(),
+                sha256: self.sha256.clone(),
+                filename: ARCHIVE.into(),
+            })
+        }
+
+        fn post_extract(
+            &self,
+            _: &str,
+            _: &Target,
+            _: &[PathBuf],
+            dir: &Path,
+        ) -> Result<(), EngineError> {
+            let root = dir.join("root");
+            std::fs::create_dir_all(&root).map_err(EngineError::Io)?;
+            if self.interrupt.swap(false, Ordering::SeqCst) {
+                return Err(EngineError::Http(
+                    "GET component: timed out reading response".into(),
+                ));
+            }
+            std::fs::rename(dir.join("fake-1.0.0/comp"), root.join("comp")).map_err(EngineError::Io)
+        }
+
+        fn locate_exe(
+            &self,
+            _: &[PathBuf],
+            dir: &Path,
+            _: &str,
+            _: &Target,
+        ) -> Result<PathBuf, EngineError> {
+            Ok(dir.join("root/comp/bin/fake"))
+        }
+    }
+
+    fn install(
+        backend: &dyn Backend,
+        cache: &Path,
+    ) -> Result<crate::engine::reporter::InstallReport, EngineError> {
+        install_with(backend, "fake", "1.0.0", &target(), cache, "")
+    }
+
+    fn leftovers(cache: &Path) -> Vec<String> {
+        std::fs::read_dir(version_dir(cache))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(".staging-"))
+            .collect()
+    }
+
+    #[test]
+    fn a_partial_slot_from_an_interrupted_install_is_replaced() {
+        let cache = tempfile::tempdir().unwrap();
+        let partial = slot_dir(cache.path()).join("root/comp");
+        std::fs::create_dir_all(&partial).unwrap();
+        std::fs::write(partial.join("half-written"), "x").unwrap();
+        let tool = ArchiveTool::new();
+
+        let report = install(&tool, cache.path()).unwrap();
+
+        assert!(!report.cached);
+        assert_eq!(
+            PathBuf::from(&report.bin),
+            slot_dir(cache.path()).join("root/comp/bin/fake")
+        );
+        assert!(Path::new(&report.bin).is_file());
+        assert!(!partial.join("half-written").exists());
+        assert!(install(&tool, cache.path()).unwrap().cached);
+    }
+
+    #[test]
+    fn an_interrupted_extraction_leaves_nothing_and_the_next_install_succeeds() {
+        let cache = tempfile::tempdir().unwrap();
+        let tool = ArchiveTool::new();
+        tool.interrupt.store(true, Ordering::SeqCst);
+
+        assert!(install(&tool, cache.path()).is_err());
+        assert!(!slot_dir(cache.path()).exists());
+        assert!(leftovers(cache.path()).is_empty());
+
+        let report = install(&tool, cache.path()).unwrap();
+        assert!(!report.cached);
+        assert!(Path::new(&report.bin).is_file());
+    }
+
+    #[test]
+    fn staging_left_by_a_killed_install_is_swept() {
+        let cache = tempfile::tempdir().unwrap();
+        let dead = version_dir(cache.path()).join(".linux-amd64.staging-dead");
+        std::fs::create_dir_all(dead.join("root")).unwrap();
+        let tool = ArchiveTool::new();
+
+        install(&tool, cache.path()).unwrap();
+
+        assert!(!dead.exists());
+        assert!(leftovers(cache.path()).is_empty());
+    }
+
+    struct SlowBuild {
+        builds: AtomicUsize,
+    }
+
+    impl Backend for SlowBuild {
+        fn name(&self) -> &str {
+            "fake"
+        }
+
+        fn resolve_version(&self, requested: &str, _: &Target) -> Result<String, EngineError> {
+            Ok(requested.to_string())
+        }
+
+        fn artifact(&self, _: &str, _: &Target) -> Result<Artifact, EngineError> {
+            unreachable!("custom_install owns the install")
+        }
+
+        fn locate_exe(
+            &self,
+            _: &[PathBuf],
+            _: &Path,
+            _: &str,
+            _: &Target,
+        ) -> Result<PathBuf, EngineError> {
+            unreachable!("custom_install owns the install")
+        }
+
+        fn custom_install(
+            &self,
+            _: &str,
+            _: &Target,
+            dir: &Path,
+            _: &Path,
+            _: &str,
+        ) -> Option<Result<PathBuf, EngineError>> {
+            self.builds.fetch_add(1, Ordering::SeqCst);
+            let bin = dir.join("bin/fake");
+            std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+            std::fs::write(&bin, "half").unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+            std::fs::write(&bin, "#!/bin/sh\n").unwrap();
+            Some(Ok(bin))
+        }
+    }
+
+    #[test]
+    fn concurrent_installs_of_one_slot_build_it_once() {
+        let cache = Arc::new(tempfile::tempdir().unwrap());
+        let tool = Arc::new(SlowBuild {
+            builds: AtomicUsize::new(0),
+        });
+
+        let reports: Vec<_> = (0..8)
+            .map(|_| {
+                let (cache, tool) = (cache.clone(), tool.clone());
+                std::thread::spawn(move || install(tool.as_ref(), cache.path()).unwrap())
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .collect();
+
+        assert_eq!(tool.builds.load(Ordering::SeqCst), 1);
+        assert_eq!(reports.iter().filter(|r| !r.cached).count(), 1);
+        for r in &reports {
+            assert_eq!(std::fs::read_to_string(&r.bin).unwrap(), "#!/bin/sh\n");
+        }
+        assert!(leftovers(cache.path()).is_empty());
     }
 }
