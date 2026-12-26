@@ -57,3 +57,10 @@ cargo run -- install go@1.25.5 --json
 ```
 
 Toolchain: stable channel only (never nightly), edition 2021, MSRV 1.81.
+
+## License
+
+skt is under the [MIT License](LICENSE). The binary contains third-party crates
+under other licenses: `skt licenses` prints them, and
+[THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES) lists them. After changing a
+dependency, refresh that file with `UPDATE_NOTICES=1 cargo test --test notices`.
