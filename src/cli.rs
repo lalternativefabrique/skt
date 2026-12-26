@@ -1,5 +1,6 @@
 //! CLI surface (clap derive) and command dispatch.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command as ProcessCommand;
 
@@ -98,6 +99,8 @@ enum Command {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
     },
+    /// Print the license of skt and of the software it contains.
+    Licenses,
 }
 
 impl Cli {
@@ -204,8 +207,20 @@ impl Cli {
                     .with_context(|| format!("exec {}", command.join(" ")))?;
                 std::process::exit(code);
             }
+            Command::Licenses => print_licenses(),
         }
     }
+}
+
+fn print_licenses() -> Result<()> {
+    let mut out = std::io::stdout().lock();
+    writeln!(
+        out,
+        "{}\n{}",
+        include_str!("../LICENSE"),
+        include_str!("../THIRD_PARTY_NOTICES")
+    )
+    .context("print licenses")
 }
 
 /// Resolve the effective cache root from an optional override.
